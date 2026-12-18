@@ -1,0 +1,12 @@
+# build output
+build/
+*.app
+*.ttp
+*.o
+# packaged builds go to GitHub releases, not the tree
+dist/
+# test screenshots and scratch trees (README images live in docs/img)
+shots/
+tests/work/
+*.bak
+*.tmp
