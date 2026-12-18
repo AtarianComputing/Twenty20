@@ -1,0 +1,466 @@
+/*
+ * Twenty20 engine: a backup set.
+ *
+ * SET.INF is text, one "key = value" per line:
+ *   format, name, id (16 hex digits), created (Unix time), segment_limit
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "format.h"
+#include "segread.h"
+#include "set.h"
+
+/* ---- segment names in the store -------------------------------------------- */
+typedef struct {
+    uint32_t *n;
+    size_t count, cap;
+    int has_inf;
+} seglist;
+
+static int list_cb(const char *name, uint64_t size, void *ctx)
+{
+    seglist *l = ctx;
+    unsigned long n;
+    char ext[4];
+
+    (void)size;
+    if (strcmp(name, T20_SET_INF) == 0) l->has_inf = 1;
+    if (strlen(name) == 12 && (name[0] == 'S' || name[0] == 's') &&
+        sscanf(name + 1, "%7lu.%3s", &n, ext) == 2 &&
+        (strcmp(ext, "SEG") == 0 || strcmp(ext, "seg") == 0) && n > 0) {
+        T20_GROW(l->n, l->count + 1, l->cap);
+        l->n[l->count++] = (uint32_t)n;
+    }
+    return T20_OK;
+}
+
+static int cmp_u32(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static int list_segments(t20_store *st, seglist *l)
+{
+    memset(l, 0, sizeof *l);
+    if (t20_store_list(st, list_cb, l) != T20_OK) return T20_ERR;
+    qsort(l->n, l->count, sizeof *l->n, cmp_u32);
+    return T20_OK;
+}
+
+/* ---- SET.INF ------------------------------------------------------------- */
+static void make_id(uint8_t id[8])
+{
+    /* unique enough to tell sets apart: time, process, clock, an address */
+    uint32_t a = (uint32_t)time(NULL), b = (uint32_t)getpid();
+    uint32_t c = (uint32_t)clock(), d = (uint32_t)(uintptr_t)&a;
+    uint8_t mix[16];
+    t20_put32(mix, a);
+    t20_put32(mix + 4, b);
+    t20_put32(mix + 8, c);
+    t20_put32(mix + 12, d);
+    t20_put32(id, t20_crc32(0, mix, 16));
+    t20_put32(id + 4, t20_crc32(0x5a5a5a5au, mix, 16) ^ a);
+}
+
+static int write_inf(t20_set *s)
+{
+    char *t = t20_sprintf(
+        "# Twenty20 backup set. Don't edit or delete the files in this folder.\n"
+        "format = 1\n"
+        "name = %s\n"
+        "id = %02x%02x%02x%02x%02x%02x%02x%02x\n"
+        "created = %lld\n"
+        "segment_limit = %llu\n",
+        s->name, s->id[0], s->id[1], s->id[2], s->id[3], s->id[4], s->id[5],
+        s->id[6], s->id[7], (long long)s->created, (unsigned long long)s->seg_limit);
+    int r = t20_store_put(s->st, T20_SET_INF, t, (uint32_t)strlen(t));
+    free(t);
+    return r;
+}
+
+static char *trim(char *s)
+{
+    char *e;
+    while (isspace((unsigned char)*s)) s++;
+    e = s + strlen(s);
+    while (e > s && isspace((unsigned char)e[-1])) *--e = 0;
+    return s;
+}
+
+static int read_inf(t20_set *s)
+{
+    char *text = t20_store_get(s->st, T20_SET_INF, NULL), *line, *next;
+    int have_id = 0, format = 0;
+
+    if (!text) {
+        t20_log(T20_ERROR, "%s is not a Twenty20 backup set (no %s)",
+                t20_store_where(s->st), T20_SET_INF);
+        return T20_ERR;
+    }
+    for (line = text; line; line = next) {
+        char *eq, *k, *v;
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        if (*line == '#' || !(eq = strchr(line, '='))) continue;
+        *eq = 0;
+        k = trim(line);
+        v = trim(eq + 1);
+        if (!strcmp(k, "format")) format = atoi(v);
+        else if (!strcmp(k, "name")) { free(s->name); s->name = t20_strdup(v); }
+        else if (!strcmp(k, "created")) s->created = strtoll(v, NULL, 10);
+        else if (!strcmp(k, "segment_limit")) s->seg_limit = strtoull(v, NULL, 10);
+        else if (!strcmp(k, "id") && strlen(v) == 16) {
+            int i;
+            for (i = 0; i < 8; i++) {
+                unsigned x;
+                sscanf(v + 2 * i, "%2x", &x);
+                s->id[i] = (uint8_t)x;
+            }
+            have_id = 1;
+        }
+    }
+    free(text);
+    if (format != 1 || !have_id) {
+        t20_log(T20_ERROR, "%s: %s is damaged or from a newer Twenty20",
+                t20_store_where(s->st), T20_SET_INF);
+        return T20_ERR;
+    }
+    if (!s->name) s->name = t20_strdup("Backup");
+    if (s->seg_limit < 1024 * 1024) s->seg_limit = T20_SEG_LIMIT_DEFAULT;
+    return T20_OK;
+}
+
+/* ---- create, open, close ---------------------------------------------------- */
+t20_set *t20_set_create(const char *dir, const char *name, uint64_t seg_limit)
+{
+    t20_set *s;
+    seglist l;
+
+    t20_store *st = t20_store_folder(dir, 1);
+    if (!st) return NULL;
+    if (list_segments(st, &l) != T20_OK) {
+        t20_store_close(st);
+        return NULL;
+    }
+    free(l.n);
+    if (l.has_inf || l.count) {
+        t20_log(T20_ERROR, "%s already holds a backup set", t20_store_where(st));
+        t20_store_close(st);
+        return NULL;
+    }
+    s = t20_alloc(sizeof *s);
+    s->st = st;
+    s->name = t20_strdup(name);
+    s->created = (int64_t)time(NULL);
+    s->seg_limit = seg_limit ? seg_limit : T20_SEG_LIMIT_DEFAULT;
+    make_id(s->id);
+    s->cat = t20_cat_new(s->id);
+    if (write_inf(s) != T20_OK || t20_cat_save(s->cat, s->st) != T20_OK) {
+        t20_set_close(s);
+        return NULL;
+    }
+    return s;
+}
+
+t20_set *t20_set_open(const char *dir)
+{
+    t20_set *s;
+    t20_store *st = t20_store_folder(dir, 0);
+
+    if (!st) return NULL;
+    s = t20_alloc(sizeof *s);
+    s->st = st;
+    if (read_inf(s) != T20_OK) {
+        t20_set_close(s);
+        return NULL;
+    }
+    s->cat = t20_cat_load(st, s->id);
+    if (!s->cat) {
+        t20_log(T20_ERROR, "%s: the catalog is missing or damaged",
+                t20_store_where(st));
+        t20_set_close(s);
+        return NULL;
+    }
+    return s;
+}
+
+void t20_set_close(t20_set *s)
+{
+    if (!s) return;
+    t20_cat_free(s->cat);
+    t20_store_close(s->st);
+    free(s->name);
+    free(s);
+}
+
+/* ---- segments the catalog doesn't know --------------------------------- */
+static void put_aside(t20_set *s, uint32_t segno)
+{
+    char *from = t20_seg_name(segno);
+    char *to = t20_sprintf(T20_SEG_CUT_FMT, (unsigned long)segno);
+    t20_log(T20_WARN, "%s is from a backup that didn't finish: renamed to %s",
+            from, to);
+    t20_store_rename(s->st, from, to);
+    free(from);
+    free(to);
+}
+
+static int find_end(const t20_record *rec, void *ctx)
+{
+    if (rec->type == T20_REC_END) *(int *)ctx = 1;
+    return T20_OK;
+}
+
+int t20_set_check(t20_set *s)
+{
+    seglist l;
+    size_t i;
+    int ended = 0;
+
+    if (list_segments(s->st, &l) != T20_OK) return T20_ERR;
+    for (i = 0; i < l.count; i++)
+        if (l.n[i] >= s->cat->next_segment)
+            t20_seg_read(s->st, l.n[i], s->id, NULL, find_end, &ended);
+    if (ended) {
+        free(l.n);
+        t20_log(T20_ERROR, "the catalog is out of date: update it first");
+        return T20_OUTOFDATE;
+    }
+    for (i = 0; i < l.count; i++)
+        if (l.n[i] >= s->cat->next_segment) put_aside(s, l.n[i]);
+    free(l.n);
+    return T20_OK;
+}
+
+/* records of one session, gathered until its END record */
+typedef struct {
+    t20_set *s;
+    uint32_t segno, session;
+    t20_file *files;
+    size_t nfiles, capfiles;
+    t20_snapshot *snaps;
+    size_t nsnaps, capsnaps;
+    int ended;
+    t20_endmeta end;
+    int bad;
+} pending;
+
+static void pending_clear(pending *p)
+{
+    size_t i;
+    for (i = 0; i < p->nfiles; i++) free(p->files[i].path);
+    for (i = 0; i < p->nsnaps; i++) t20_snapshot_free(&p->snaps[i]);
+    p->nfiles = p->nsnaps = 0;
+    p->ended = 0;
+}
+
+static int gather(const t20_record *rec, void *ctx)
+{
+    pending *p = ctx;
+
+    if (rec->type == T20_REC_FILE || rec->type == T20_REC_SYMLINK) {
+        t20_filemeta fm;
+        t20_file f;
+        if (t20_filemeta_decode(rec, &fm) != T20_OK) { p->bad = 1; return T20_OK; }
+        memset(&f, 0, sizeof f);
+        f.path = fm.path;
+        f.m = fm.m;
+        f.flags = rec->flags;
+        f.crc = rec->data_crc;
+        f.session = fm.session;
+        f.seg = p->segno;
+        f.rec_off = rec->rec_off;
+        f.data_off = rec->data_off;
+        f.stored = rec->data_len;
+        if (!rec->data_ok) {
+            t20_log(T20_WARN, "%s: damaged in segment %lu", f.path, (unsigned long)p->segno);
+            f.seg = T20_NOSEG;
+        }
+        T20_GROW(p->files, p->nfiles + 1, p->capfiles);
+        p->files[p->nfiles++] = f;
+    } else if (rec->type == T20_REC_SNAPSHOT) {
+        t20_snapmeta sm;
+        t20_snapshot sn;
+        if (t20_snapmeta_decode(rec, &sm) != T20_OK || !rec->data_ok) {
+            p->bad = 1;
+            return T20_OK;
+        }
+        memset(&sn, 0, sizeof sn);
+        sn.source = sm.source;
+        sn.session = sm.session;
+        sn.time = sm.time;
+        sn.count = sm.count;
+        sn.seg = p->segno;
+        sn.rec_off = rec->rec_off;
+        sn.e = t20_snap_decode(rec->data, (size_t)rec->data_len, sm.count);
+        if (!sn.e) {
+            free(sn.source);
+            p->bad = 1;
+            return T20_OK;
+        }
+        T20_GROW(p->snaps, p->nsnaps + 1, p->capsnaps);
+        p->snaps[p->nsnaps++] = sn;
+    } else if (rec->type == T20_REC_END) {
+        if (t20_endmeta_decode(rec, &p->end) == T20_OK) p->ended = 1;
+    }
+    return T20_OK;
+}
+
+static void commit(pending *p)
+{
+    t20_catalog *c = p->s->cat;
+    t20_session ss;
+    size_t i;
+
+    for (i = 0; i < p->nfiles; i++) t20_cat_add_file(c, &p->files[i]);
+    for (i = 0; i < p->nsnaps; i++) {
+        t20_cat_add_snapshot(c, &p->snaps[i]);   /* takes the entries */
+        p->snaps[i].e = NULL;
+        p->snaps[i].source = NULL;
+    }
+    ss.no = p->end.session;
+    ss.time = p->end.time;
+    ss.first_seg = p->end.first_seg;
+    ss.last_seg = p->segno;
+    ss.files = p->end.files;
+    ss.bytes = p->end.bytes;
+    t20_cat_add_session(c, &ss);
+    t20_log(T20_INFO, "added session %lu from the segments", (unsigned long)ss.no);
+    p->nsnaps = 0;
+    pending_clear(p);
+}
+
+/* move what q gathered into p */
+static void merge(pending *p, pending *q)
+{
+    size_t i;
+    for (i = 0; i < q->nfiles; i++) {
+        T20_GROW(p->files, p->nfiles + 1, p->capfiles);
+        p->files[p->nfiles++] = q->files[i];
+    }
+    for (i = 0; i < q->nsnaps; i++) {
+        T20_GROW(p->snaps, p->nsnaps + 1, p->capsnaps);
+        p->snaps[p->nsnaps++] = q->snaps[i];
+    }
+    if (q->ended) {
+        p->ended = 1;
+        p->end = q->end;
+    }
+    p->segno = q->segno;
+    q->nfiles = q->nsnaps = 0;
+    q->ended = 0;
+}
+
+int t20_set_update(t20_set *s)
+{
+    seglist l;
+    pending p, q;
+    size_t i, k, start = 0;
+    uint32_t cur = 0;            /* session being gathered, 0 for none */
+    int added = 0;
+
+    if (list_segments(s->st, &l) != T20_OK) return T20_ERR;
+    memset(&p, 0, sizeof p);
+    memset(&q, 0, sizeof q);
+    p.s = q.s = s;
+    for (i = 0; i < l.count; i++) {
+        t20_seghdr h;
+        if (l.n[i] < s->cat->next_segment) continue;
+        q.segno = l.n[i];
+        q.bad = 0;
+        memset(&h, 0, sizeof h);
+        if (t20_seg_read(s->st, l.n[i], s->id, &h, gather, &q) != T20_OK)
+            q.bad = 1;
+        if (cur && h.session != cur) {           /* that session never finished */
+            for (k = start; k < i; k++) put_aside(s, l.n[k]);
+            pending_clear(&p);
+            cur = 0;
+        }
+        if (!cur) start = i;
+        if (q.bad) {                             /* damaged: its session is lost */
+            for (k = start; k <= i; k++) put_aside(s, l.n[k]);
+            pending_clear(&p);
+            pending_clear(&q);
+            cur = 0;
+            continue;
+        }
+        cur = h.session;
+        merge(&p, &q);
+        if (p.ended && p.end.session == cur) {
+            commit(&p);
+            added++;
+            cur = 0;
+        }
+    }
+    if (cur)
+        for (k = start; k < l.count; k++) put_aside(s, l.n[k]);
+    pending_clear(&p);
+    pending_clear(&q);
+    free(p.files);
+    free(p.snaps);
+    free(q.files);
+    free(q.snaps);
+    free(l.n);
+    if (added && t20_cat_save(s->cat, s->st) != T20_OK) return T20_ERR;
+    if (!added) t20_log(T20_INFO, "the catalog is up to date");
+    return T20_OK;
+}
+
+/* ---- recycle ----------------------------------------------------------------- */
+int t20_set_recycle(t20_set *s)
+{
+    seglist l;
+    size_t i;
+    int r = T20_OK;
+
+    if (list_segments(s->st, &l) != T20_OK) return T20_ERR;
+    for (i = 0; i < l.count; i++) {
+        char *name = t20_seg_name(l.n[i]);
+        if (t20_store_remove(s->st, name) != T20_OK) r = T20_ERR;
+        free(name);
+    }
+    free(l.n);
+    if (r != T20_OK) return r;
+    t20_cat_reset(s->cat);
+    return t20_cat_save(s->cat, s->st);
+}
+
+/* ---- verify -------------------------------------------------------------- */
+typedef struct {
+    uint32_t segno;
+    unsigned long records, bad;
+} vstate;
+
+static int verify_cb(const t20_record *rec, void *ctx)
+{
+    vstate *v = ctx;
+    v->records++;
+    if (!rec->data_ok) {
+        v->bad++;
+        t20_log(T20_ERROR, "segment %lu: record at %lu doesn't match its checksum",
+                (unsigned long)v->segno, (unsigned long)rec->rec_off);
+    }
+    return T20_OK;
+}
+
+int t20_set_verify(t20_set *s, uint32_t first_seg, uint32_t last_seg,
+                   unsigned long *records, unsigned long *bad)
+{
+    vstate v = { 0, 0, 0 };
+    uint32_t n;
+
+    for (n = first_seg; n <= last_seg; n++) {
+        v.segno = n;
+        if (t20_seg_read(s->st, n, s->id, NULL, verify_cb, &v) != T20_OK) v.bad++;
+    }
+    if (records) *records = v.records;
+    if (bad) *bad = v.bad;
+    return v.bad ? T20_ERR : T20_OK;
+}
