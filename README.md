@@ -15,9 +15,33 @@ it up.
 - **Restore** a whole drive, files from any backup, or search every backup
   for all versions of a file.
 
-> **Status:** in development. Backing up and restoring work from the command
-> line (`T20CLI.TTP`, below); the GEM program comes next. It hasn't been tried
-> on real hardware yet: keep your usual backups too.
+> **Status:** in development. The GEM program backs up, verifies and looks
+> after backup sets; restoring is in `T20CLI.TTP` for now (below) and comes to
+> the GEM program next. It hasn't been tried on real hardware yet: keep your
+> usual backups too.
+
+## The GEM program: TWENTY20.APP
+
+The main window has five tabs, each with its commands:
+
+- **Backup:** *Backup...* opens the summary: the sources (drives and
+  Subvolumes), the destination (a backup set), the selector, Normal or
+  Recycle, and Verify. It remembers all of it, so a repeat backup is
+  *Backup...*, *Backup*. While it works you see the file, the files and data
+  done, the speed and the time, with *Pause* and *Stop*.
+- **Tools:** *Verify*, *Update Catalog*, *Rebuild Catalog*, and the look.
+- **Sets:** *Backup Sets...* (make, add existing, forget) and *Volumes...*
+  (drives, and Subvolumes: folders backed up as if they were drives).
+- **Selectors:** the built-in selectors.
+- **Reports:** the *Log*: everything Twenty20 has done, and any problems.
+
+**Two looks:** `GoMiNT` (Platinum, as GoMiNT, with its fonts `JIBO09.FNT`
+and `JINN08.FNT` next to the program or in `C:\GEMSYS`) or `Atari` (plain
+AES buttons in the system font, so it looks like the rest of your desktop).
+Choose on the Tools tab, or with `look =` in `TWENTY20.CNF`.
+
+Twenty20 keeps its settings in `TWENTY20.CNF` and its log in `TWENTY20.LOG`,
+next to the program.
 
 ## Command line: T20CLI.TTP
 
@@ -90,11 +114,14 @@ With the m68k-atari-mintelf GCC 13 toolchain:
 ```
 make              # build/twenty20.app and build/t20cli.ttp
 make test         # t20cli for the build machine, then the tests
+make testapp      # build/t20test.app: the GEM program with test scripts
 ```
 
 `wsl-build.sh` does the same in WSL: `wsl-build.sh` for the Atari builds,
 `wsl-build.sh test` for the tests. `tests/aranym-cli.sh` runs `T20CLI.TTP`
-inside ARAnyM (FreeMiNT with memory protection) on the atari-workbench setup.
+inside ARAnyM (FreeMiNT with memory protection) on the atari-workbench setup;
+`tests/aranym-gui.sh` plays `tests/gui-test.txt` in the GEM program there and
+takes screenshots.
 
 ## Licence
 

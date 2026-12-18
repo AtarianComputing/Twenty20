@@ -1,0 +1,72 @@
+# Twenty20 GUI test (tests/aranym-gui.sh): GoMiNT look, then the Atari look.
+# wait is in tenths of a second; mark takes a screenshot.
+wait 20
+mark 01-backup-tab
+press Tools
+mark 02-tools-tab
+press Sets
+press sets
+wait 5
+mark 03-sets-empty
+press new
+wait 5
+type Main
+focus folder
+type C:\T20GUI\SET
+mark 04-new-set
+press make
+wait 10
+mark 05-sets-one
+press close
+press Backup
+press backup
+wait 5
+mark 06-summary-empty
+press sources
+wait 5
+check volumes -1
+mark 07-sources
+press ok
+press destination
+wait 5
+select sets 0
+press choose
+wait 5
+mark 08-summary-ready
+press backup
+wait 8
+press pause
+wait 5
+mark 09-paused
+press pause
+wait 300
+mark 10-done
+press ok
+press Reports
+press log
+wait 5
+mark 11-log
+look atari
+wait 5
+mark 12-atari-log
+close
+press Backup
+mark 13-atari-backup-tab
+press backup
+wait 5
+mark 14-atari-summary
+press backup
+wait 300
+mark 15-atari-done
+press ok
+press Tools
+press verify
+wait 5
+select sets 0
+mark 16-atari-choose-set
+press choose
+wait 300
+mark 17-atari-verified
+press ok
+look gomint
+quit
