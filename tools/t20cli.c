@@ -243,7 +243,7 @@ static int cmd_verify(int argc, char **argv)
         t20_set_close(s);
         return EX_OK;
     }
-    k = t20_set_verify(s, 1, s->cat->next_segment - 1, &recs, &bad);
+    k = t20_set_verify(s, 1, s->cat->next_segment - 1, &recs, &bad, NULL, NULL, NULL);
     printf("Verified %lu records: %lu bad\n", recs, bad);
     t20_set_close(s);
     return k == T20_OK ? EX_OK : EX_ERRORS;

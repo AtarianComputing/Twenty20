@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "catalog.h"
+#include "progress.h"
 #include "store.h"
 
 #define T20_SEG_LIMIT_DEFAULT (64ul * 1024 * 1024)
@@ -55,8 +56,11 @@ t20_snapshot *t20_set_snapshot(t20_set *s, const char *source, uint32_t session)
 int t20_set_recycle(t20_set *s);
 
 /* Read every segment and check every record. Returns T20_OK when all is
- * readable and matches its CRC. */
+ * readable and matches its CRC, T20_STOPPED when fn asked to stop. With
+ * pr and fn, progress is reported in pr: phase "Verifying", bytes read of
+ * the segments' size, file records read (files_total is the caller's). */
 int t20_set_verify(t20_set *s, uint32_t first_seg, uint32_t last_seg,
-                   unsigned long *records, unsigned long *bad);
+                   unsigned long *records, unsigned long *bad,
+                   t20_progress *pr, t20_progressfn fn, void *ctx);
 
 #endif

@@ -579,6 +579,11 @@ int t20_set_recycle(t20_set *s)
 typedef struct {
     uint32_t segno;
     unsigned long records, bad;
+    uint64_t before;                /* bytes of the segments already read */
+    t20_progress *pr;
+    t20_progressfn fn;
+    void *ctx;
+    int stop;
 } vstate;
 
 static int verify_cb(const t20_record *rec, void *ctx)
@@ -590,20 +595,71 @@ static int verify_cb(const t20_record *rec, void *ctx)
         t20_log(T20_ERROR, "segment %lu: record at %lu doesn't match its checksum",
                 (unsigned long)v->segno, (unsigned long)rec->rec_off);
     }
+    if (v->fn) {
+        if (rec->type == T20_REC_FILE || rec->type == T20_REC_SYMLINK) v->pr->files_done++;
+        v->pr->bytes_done = v->before + rec->data_off + rec->data_len + 4;
+        if (v->fn(v->pr, v->ctx)) {
+            v->stop = 1;
+            return T20_STOPPED;
+        }
+    }
+    return T20_OK;
+}
+
+/* the sizes of segments first..last, for the progress */
+typedef struct {
+    uint32_t first, last;
+    uint64_t *size;                 /* [n - first] */
+} vsize;
+
+static int vsize_cb(const char *name, uint64_t size, void *ctx)
+{
+    vsize *z = ctx;
+    unsigned long n;
+    char ext[4];
+    if (strlen(name) == 12 && (name[0] == 'S' || name[0] == 's') &&
+        sscanf(name + 1, "%7lu.%3s", &n, ext) == 2 &&
+        (strcmp(ext, "SEG") == 0 || strcmp(ext, "seg") == 0) &&
+        n >= z->first && n <= z->last)
+        z->size[n - z->first] = size;
     return T20_OK;
 }
 
 int t20_set_verify(t20_set *s, uint32_t first_seg, uint32_t last_seg,
-                   unsigned long *records, unsigned long *bad)
+                   unsigned long *records, unsigned long *bad,
+                   t20_progress *pr, t20_progressfn fn, void *ctx)
 {
-    vstate v = { 0, 0, 0 };
+    vstate v;
+    vsize z;
     uint32_t n;
 
-    for (n = first_seg; n <= last_seg; n++) {
-        v.segno = n;
-        if (t20_seg_read(s->st, n, s->id, NULL, verify_cb, &v) != T20_OK) v.bad++;
+    memset(&v, 0, sizeof v);
+    memset(&z, 0, sizeof z);
+    if (pr && fn && last_seg >= first_seg) {
+        z.first = first_seg;
+        z.last = last_seg;
+        z.size = t20_alloc((size_t)(last_seg - first_seg + 1) * sizeof *z.size);
+        memset(z.size, 0, (size_t)(last_seg - first_seg + 1) * sizeof *z.size);
+        t20_store_list(s->st, vsize_cb, &z);
+        v.pr = pr;
+        v.fn = fn;
+        v.ctx = ctx;
+        pr->phase = "Verifying";
+        pr->current = NULL;
+        pr->files_done = 0;
+        pr->bytes_done = 0;
+        pr->bytes_total = 0;
+        for (n = first_seg; n <= last_seg; n++) pr->bytes_total += z.size[n - first_seg];
+        if (fn(pr, ctx)) v.stop = 1;
     }
+    for (n = first_seg; n <= last_seg && !v.stop; n++) {
+        v.segno = n;
+        if (t20_seg_read(s->st, n, s->id, NULL, verify_cb, &v) != T20_OK && !v.stop) v.bad++;
+        if (z.size) v.before += z.size[n - first_seg];
+    }
+    free(z.size);
     if (records) *records = v.records;
     if (bad) *bad = v.bad;
+    if (v.stop) return T20_STOPPED;
     return v.bad ? T20_ERR : T20_OK;
 }

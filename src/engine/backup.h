@@ -7,19 +7,9 @@
 
 #include <stdint.h>
 
+#include "progress.h"
 #include "select.h"
 #include "set.h"
-
-typedef struct {
-    const char *phase;        /* "Scanning", "Copying", "Verifying" */
-    const char *current;      /* the file at hand, or NULL */
-    unsigned long files_done, files_total;
-    uint64_t bytes_done, bytes_total;
-} t20_progress;
-
-/* called often (at least every 64 KB); return nonzero to stop. A GUI
- * handles its events here. */
-typedef int (*t20_progressfn)(const t20_progress *p, void *ctx);
 
 typedef struct {
     const char *const *sources;
@@ -43,6 +33,7 @@ typedef struct {
     unsigned long errors;
     uint64_t bytes_copied;
     int broke_off;                /* the set couldn't be written: no session was added */
+    int verify_stopped;           /* saved, but the check after it was stopped */
 } t20_backup_result;
 
 /* T20_OK; T20_ERR (some files failed, or the set failed); T20_STOPPED;

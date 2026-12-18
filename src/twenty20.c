@@ -310,7 +310,8 @@ static struct {
     char phase[40], file[PATHLEN], files[64], data[64], speed[32], elapsed[32],
          result[200];
     int bar, paused, stop, done, want_log, determinate;
-    time_t start;
+    time_t start, phase_start;          /* the speed is for the phase at hand */
+    const char *speed_phase;
     clock_t last;
     t20_progress p;
 } ex;
@@ -416,8 +417,14 @@ static void ex_paint(int all)
 static void ex_show(void)
 {
     char a[24], b[24];
-    long secs = (long)(time(NULL) - ex.start);
+    long secs = (long)(time(NULL) - ex.start), psecs;
     const t20_progress *p = &ex.p;
+
+    if (p->phase != ex.speed_phase) {     /* a new phase counts its own bytes */
+        ex.speed_phase = p->phase;
+        ex.phase_start = time(NULL);
+    }
+    psecs = (long)(time(NULL) - ex.phase_start);
 
     if (!ex.paused && !ex.stop && !ex.done && p->phase) copy(ex.phase, p->phase, sizeof ex.phase);
     if (ex.determinate) {
@@ -427,8 +434,8 @@ static void ex_show(void)
         snprintf(ex.data, sizeof ex.data, "%s of %s", a, b);
         ex.bar = p->bytes_total ? (int)(p->bytes_done * 1000 / p->bytes_total)
                                 : p->files_total ? (int)(p->files_done * 1000L / p->files_total) : 0;
-        if (secs > 0) {
-            fmt_size(a, sizeof a, p->bytes_done / (uint64_t)secs);
+        if (psecs > 0) {
+            fmt_size(a, sizeof a, p->bytes_done / (uint64_t)psecs);
             snprintf(ex.speed, sizeof ex.speed, "%s/s", a);
         } else {
             copy(ex.speed, "-", sizeof ex.speed);
@@ -478,7 +485,8 @@ static int ex_begin(const char *title, const char *phase, int determinate)
     ex.files[0] = ex.data[0] = ex.speed[0] = ex.file[0] = ex.result[0] = 0;
     copy(ex.phase, phase, sizeof ex.phase);
     if (!determinate) copy(ex.files, "-", sizeof ex.files);
-    ex.start = time(NULL);
+    ex.start = ex.phase_start = time(NULL);
+    ex.speed_phase = NULL;
     ex.last = 0;
     last_err[0] = 0;
     memset(&ex.w, 0, sizeof ex.w);
@@ -1190,10 +1198,11 @@ static void do_backup(void)
                  last_err[0] ? last_err : "See the log.");
         app_log("Broke off after %lu files", r.files_copied);
     } else {
-        snprintf(res, sizeof res, "%lu files copied (%s), %lu already in the set. %lu %s%s",
+        snprintf(res, sizeof res, "%lu files copied (%s), %lu already in the set. %lu %s%s%s",
                  r.files_copied, a, r.files_matched, r.errors,
                  r.errors == 1 ? "problem" : "problems",
-                 r.errors ? ": see the log." : ".");
+                 r.errors ? ": see the log." : ".",
+                 r.verify_stopped ? " Saved, but not verified (stopped)." : "");
         app_log("Session %lu: %lu chosen, %lu copied (%s), %lu already in the set, %lu errors",
                 (unsigned long)r.session, r.files_chosen, r.files_copied, a,
                 r.files_matched, r.errors);
@@ -1244,7 +1253,8 @@ static void do_tool(int what)
     if (!s) { err_alert("The backup set can't be opened."); return; }
     snprintf(title, sizeof title, " %s: %s ", names[what], s->name);
     app_log("%s: \"%s\" (%s)", names[what], s->name, t20_store_where(s->st));
-    if (!ex_begin(title, what == T_VERIFY ? "Verifying" : "Reading the segments", 0)) {
+    if (!ex_begin(title, what == T_VERIFY ? "Verifying" : "Reading the segments",
+                  what == T_VERIFY)) {
         t20_set_close(s);
         return;
     }
@@ -1254,9 +1264,17 @@ static void do_tool(int what)
             k = T20_OK;
             snprintf(res, sizeof res, "The set is empty.");
         } else {
-            k = t20_set_verify(s, 1, s->cat->next_segment - 1, &recs, &bad);
-            snprintf(res, sizeof res, "%lu records read: %lu bad.%s", recs, bad,
-                     bad ? " See the log." : " Everything is fine.");
+            t20_progress pr;
+            memset(&pr, 0, sizeof pr);
+            pr.files_total = (unsigned long)s->cat->nfiles;
+            k = t20_set_verify(s, 1, s->cat->next_segment - 1, &recs, &bad, &pr,
+                               ex_progress, NULL);
+            if (k == T20_STOPPED)
+                snprintf(res, sizeof res, "Stopped after %lu records: %lu bad so far.",
+                         recs, bad);
+            else
+                snprintf(res, sizeof res, "%lu records read: %lu bad.%s", recs, bad,
+                         bad ? " See the log." : " Everything is fine.");
         }
         app_log("Verify: %s", res);
     } else if (what == T_UPDATE) {
@@ -1276,7 +1294,7 @@ static void do_tool(int what)
             snprintf(res, sizeof res, "The catalog couldn't be rebuilt: see the log.");
     }
     t20_set_close(s);
-    ex_end(k == T20_OK ? "Done" : "Done, with problems", res);
+    ex_end(k == T20_STOPPED ? "Stopped" : k == T20_OK ? "Done" : "Done, with problems", res);
 }
 
 /* ======================================================================

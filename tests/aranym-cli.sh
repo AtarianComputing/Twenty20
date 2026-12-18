@@ -19,6 +19,10 @@ printf 'hello' > "$T/src/docs/copy/readme.txt"
 touch -d '2026-01-01 12:00:00' "$T/src/readme.txt" "$T/src/docs/copy/readme.txt"
 printf 'temporary' > "$T/src/TEMP/scratch.tmp"
 head -c 300000 /dev/urandom > "$T/src/docs/big.bin"
+# long file names (VFAT on FAT drives; hostfs here): spaces, mixed case, dots
+mkdir -p "$T/src/Long Folder Name For Letters"
+printf 'long name' > "$T/src/Meeting notes from December.txt"
+printf 'two dots' > "$T/src/Long Folder Name For Letters/Letter to Mum.draft.v2.txt"
 
 cat > "$T/test.sh" <<'EOF'
 cd /c/t20
@@ -50,15 +54,6 @@ echo "--- got/letter.txt: $(cat got/letter.txt)"
 rm set/CATALOG.CAT set/CATALOG.BAK
 run rebuild set
 run list set
-# hostfs makes new all-capitals 8.3 names lower case (TEMP -> temp): compare without case
-names() { (cd "$1" && find . -type f | tr A-Z a-z | sort); }
-same=same
-[ "$(names out1)" = "$(names src)" ] || same=DIFFERENT
-for f in $(cd src && find . -type f); do
-    g=$(cd out1 && find . -type f | grep -ix "$f")
-    cmp -s "src/$f" "out1/$g" || same=DIFFERENT
-done
-echo "--- out1 vs src: $same"
 echo DONE
 } > out.txt 2>&1
 EOF
@@ -77,3 +72,16 @@ for _ in $(seq "$WAIT"); do
 done
 cat "$T/out.txt" 2>/dev/null || { echo "no output: see /tmp/aranym.log"; exit 1; }
 grep -q '^DONE' "$T/out.txt"
+# compare here (the boot setup has no find or sort). hostfs makes new
+# all-capitals 8.3 names lower case (TEMP -> temp): compare without case
+names() { (cd "$1" && find . -type f | tr A-Z a-z | sort); }
+same=same
+[ "$(names "$T/out1")" = "$(names "$T/src")" ] || same=DIFFERENT
+while IFS= read -r f; do
+    g=$(cd "$T/out1" && find . -type f | grep -iFx "$f")
+    cmp -s "$T/src/$f" "$T/out1/$g" || same=DIFFERENT
+done < <(cd "$T/src" && find . -type f)
+echo "--- out1 vs src: $same"
+echo "--- long names in out1:"
+(cd "$T/out1" && find . -name '* *' | sort)
+[ "$same" = same ]

@@ -465,11 +465,15 @@ int t20_backup(t20_set *s, const t20_backup_opts *o, t20_backup_result *res)
 
     if (o->verify) {
         unsigned long recs, bad;
-        j.pr.phase = "Verifying";
-        j.pr.current = NULL;
-        tick(&j);
+        int k;
         t20_log(T20_INFO, "Verifying");
-        if (t20_set_verify(s, j.first_seg, j.seg, &recs, &bad) != T20_OK) {
+        j.pr.files_total = res->files_copied;
+        k = t20_set_verify(s, j.first_seg, j.seg, &recs, &bad, &j.pr, o->progress, o->ctx);
+        if (k == T20_STOPPED) {
+            /* the backup is whole: keep it, unchecked */
+            res->verify_stopped = 1;
+            t20_log(T20_WARN, "verify stopped: the backup is saved but wasn't checked");
+        } else if (k != T20_OK) {
             t20_log(T20_ERROR, "verify: %lu of %lu records are bad", bad, recs);
             res->errors += bad ? bad : 1;
         }
