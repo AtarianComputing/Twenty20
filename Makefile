@@ -1,7 +1,7 @@
 # Twenty20.  Targets 68020-68060 (Falcon, TT, Raven, ARAnyM).
 #   make                 the Atari builds: build/twenty20.app and build/t20cli.ttp
 #   make host            t20cli for the build machine (Linux), for the tests
-#   make test            host build, then tests/run.sh
+#   make test            host build, then tests/run.sh and tests/ftp.sh
 #   make testapp         build/t20test.app: the GEM program with test scripts (T20TEST.TXT)
 #   make CROSS=m68k-atari-mint-   with an older a.out toolchain
 CROSS   ?= m68k-atari-mintelf-
@@ -44,6 +44,7 @@ $(B)/t20cli: $(CLI_SRC) $(HDRS) | $(B)
 
 test: host
 	sh tests/run.sh $(B)/t20cli
+	sh tests/ftp.sh $(B)/t20cli
 
 clean:
 	rm -rf $(B)

@@ -10,33 +10,37 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include "store.h"
+#include "store_impl.h"
 #include "util.h"
 
-struct t20_store {
+typedef struct {
+    struct t20_store base;
     char *dir;
-};
+} fstore;
 
-struct t20_out {
+typedef struct {
+    struct t20_out base;
     FILE *f;
     char *path;
-    uint64_t pos;
     int err;
-};
+} fout;
 
-struct t20_in {
+typedef struct {
+    struct t20_in base;
     FILE *f;
-};
+} fin;
+
+static const t20_store_ops folder_ops;
 
 static char *fpath(t20_store *st, const char *name)
 {
-    return t20_path_join(st->dir, name);
+    return t20_path_join(((fstore *)st)->dir, name);
 }
 
 t20_store *t20_store_folder(const char *dir, int make)
 {
     struct stat sb;
-    t20_store *st;
+    fstore *st;
     char *d = t20_path_norm(dir);
 
     if (stat(d, &sb) != 0) {
@@ -51,25 +55,25 @@ t20_store *t20_store_folder(const char *dir, int make)
         return NULL;
     }
     st = t20_alloc(sizeof *st);
+    st->base.ops = &folder_ops;
     st->dir = d;
-    return st;
+    return &st->base;
 }
 
-void t20_store_close(t20_store *st)
+static void f_close(t20_store *st)
 {
-    if (!st) return;
-    free(st->dir);
+    free(((fstore *)st)->dir);
     free(st);
 }
 
-const char *t20_store_where(const t20_store *st)
+static const char *f_where(const t20_store *st)
 {
-    return st->dir;
+    return ((const fstore *)st)->dir;
 }
 
-t20_out *t20_store_create(t20_store *st, const char *name)
+static t20_out *f_create(t20_store *st, const char *name)
 {
-    t20_out *o;
+    fout *o;
     char *p = fpath(st, name);
     struct stat sb;
     FILE *f;
@@ -86,30 +90,27 @@ t20_out *t20_store_create(t20_store *st, const char *name)
         return NULL;
     }
     o = t20_alloc(sizeof *o);
+    o->base.ops = &folder_ops;
     o->f = f;
     o->path = p;
-    return o;
+    return &o->base;
 }
 
-int t20_out_write(t20_out *o, const void *p, uint32_t n)
+static int f_write(t20_out *out, const void *p, uint32_t n)
 {
+    fout *o = (fout *)out;
     if (o->err) return T20_ERR;
     if (n && fwrite(p, 1, n, o->f) != n) {
         t20_log(T20_ERROR, "%s: %s", o->path, strerror(errno));
         o->err = 1;
         return T20_ERR;
     }
-    o->pos += n;
     return T20_OK;
 }
 
-uint64_t t20_out_pos(const t20_out *o)
+static int f_out_close(t20_out *out)
 {
-    return o->pos;
-}
-
-int t20_out_close(t20_out *o)
-{
+    fout *o = (fout *)out;
     int r = o->err ? T20_ERR : T20_OK;
 
     if (fflush(o->f) != 0 || fsync(fileno(o->f)) != 0) {
@@ -123,19 +124,20 @@ int t20_out_close(t20_out *o)
     return r;
 }
 
-void t20_out_abort(t20_out *o)
+static void f_abort(t20_out *out)
 {
+    fout *o = (fout *)out;
     fclose(o->f);
     remove(o->path);
     free(o->path);
     free(o);
 }
 
-t20_in *t20_store_open(t20_store *st, const char *name, uint64_t offset)
+static t20_in *f_open(t20_store *st, const char *name, uint64_t offset)
 {
     char *p = fpath(st, name);
     FILE *f = fopen(p, "rb");
-    t20_in *i;
+    fin *i;
 
     if (!f) {
         t20_log(T20_ERROR, "%s: %s", p, strerror(errno));
@@ -150,37 +152,39 @@ t20_in *t20_store_open(t20_store *st, const char *name, uint64_t offset)
     }
     free(p);
     i = t20_alloc(sizeof *i);
+    i->base.ops = &folder_ops;
     i->f = f;
-    return i;
+    return &i->base;
 }
 
-long t20_in_read(t20_in *i, void *p, uint32_t n)
+static long f_read(t20_in *in, void *p, uint32_t n)
 {
+    fin *i = (fin *)in;
     size_t r = fread(p, 1, n, i->f);
     if (r == 0 && ferror(i->f)) return -1;
     return (long)r;
 }
 
-int t20_in_seek(t20_in *i, uint64_t offset)
+static int f_seek(t20_in *in, uint64_t offset)
 {
-    return fseeko(i->f, (off_t)offset, SEEK_SET) == 0 ? T20_OK : T20_ERR;
+    return fseeko(((fin *)in)->f, (off_t)offset, SEEK_SET) == 0 ? T20_OK : T20_ERR;
 }
 
-void t20_in_close(t20_in *i)
+static void f_in_close(t20_in *in)
 {
-    if (!i) return;
-    fclose(i->f);
-    free(i);
+    fclose(((fin *)in)->f);
+    free(in);
 }
 
-int t20_store_list(t20_store *st, t20_listfn fn, void *ctx)
+static int f_list(t20_store *st, t20_listfn fn, void *ctx)
 {
-    DIR *d = opendir(st->dir);
+    const char *dir = ((fstore *)st)->dir;
+    DIR *d = opendir(dir);
     struct dirent *e;
     int r = T20_OK;
 
     if (!d) {
-        t20_log(T20_ERROR, "%s: %s", st->dir, strerror(errno));
+        t20_log(T20_ERROR, "%s: %s", dir, strerror(errno));
         return T20_ERR;
     }
     while ((e = readdir(d)) != NULL) {
@@ -197,7 +201,7 @@ int t20_store_list(t20_store *st, t20_listfn fn, void *ctx)
     return r;
 }
 
-int t20_store_remove(t20_store *st, const char *name)
+static int f_remove(t20_store *st, const char *name)
 {
     char *p = fpath(st, name);
     int r = remove(p);
@@ -206,7 +210,7 @@ int t20_store_remove(t20_store *st, const char *name)
     return r == 0 ? T20_OK : T20_ERR;
 }
 
-int t20_store_rename(t20_store *st, const char *from, const char *to)
+static int f_rename(t20_store *st, const char *from, const char *to)
 {
     char *a = fpath(st, from), *b = fpath(st, to);
     int r = rename(a, b);
@@ -216,59 +220,7 @@ int t20_store_rename(t20_store *st, const char *from, const char *to)
     return r == 0 ? T20_OK : T20_ERR;
 }
 
-int t20_store_put(t20_store *st, const char *name, const void *p, uint32_t n)
-{
-    /* write BASE.TMP, keep NAME as BASE.BAK, then rename BASE.TMP to NAME */
-    const char *dot = strchr(name, '.');
-    char *tmp = t20_sprintf("%.*s.TMP", (int)(dot ? (size_t)(dot - name) : strlen(name)), name);
-    char *a = fpath(st, tmp), *b = fpath(st, name);
-    t20_out *o;
-    int r;
-
-    remove(a);
-    o = t20_store_create(st, tmp);
-    if (!o) {
-        r = T20_ERR;
-        goto done;
-    }
-    r = t20_out_write(o, p, n);
-    if (t20_out_close(o) != T20_OK) r = T20_ERR;
-    if (r == T20_OK) {
-        /* keep the old file as BASE.BAK; rename() over a file fails on GEMDOS */
-        char *bak = t20_sprintf("%.*s.BAK", (int)(dot ? (size_t)(dot - name) : strlen(name)), name);
-        char *c = fpath(st, bak);
-        remove(c);
-        rename(b, c);                  /* fails harmlessly the first time */
-        free(c);
-        free(bak);
-        if (rename(a, b) != 0) {
-            t20_log(T20_ERROR, "%s: %s", b, strerror(errno));
-            r = T20_ERR;
-        }
-    }
-done:
-    free(tmp);
-    free(a);
-    free(b);
-    return r;
-}
-
-char *t20_store_get(t20_store *st, const char *name, uint32_t *n)
-{
-    t20_in *i = t20_store_open(st, name, 0);
-    t20_buf b = { 0 };
-    char chunk[4096];
-    long r;
-
-    if (!i) return NULL;
-    while ((r = t20_in_read(i, chunk, sizeof chunk)) > 0)
-        t20_buf_mem(&b, chunk, (size_t)r);
-    t20_in_close(i);
-    if (r < 0) {
-        t20_buf_free(&b);
-        return NULL;
-    }
-    t20_buf_u8(&b, 0);
-    if (n) *n = (uint32_t)(b.len - 1);
-    return (char *)b.p;
-}
+static const t20_store_ops folder_ops = {
+    1, f_close, f_where, f_create, f_write, f_out_close, f_abort,
+    f_open, f_read, f_seek, f_in_close, f_list, f_remove, f_rename
+};

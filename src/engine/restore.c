@@ -372,7 +372,8 @@ static void remove_extra(job *j, const t20_snapshot *sn, const char *dest)
     }
     qsort(have, sn->count, sizeof *have, cmp_pt);
     /* never touch the set itself, if it's in there */
-    if (t20_stat_dir(t20_store_where(j->s->st), &skip) == T20_OK) nskip = 1;
+    if (t20_store_local(j->s->st) && t20_stat_dir(t20_store_where(j->s->st), &skip) == T20_OK)
+        nskip = 1;
     if (t20_scan_source(dest, t20_selector_find("all"), &skip, nskip, &sc) == T20_OK) {
         /* nor any other backup set: a folder with a SET.INF is left whole */
         char *keep = t20_alloc((size_t)sc.n + 1);

@@ -52,7 +52,9 @@ static void usage(FILE *f)
         "       t20cli selectors\n"
         "       t20cli --version | --help\n"
         "\n"
-        "SET is the folder that holds a backup set; SOURCE is a drive or folder.\n");
+        "SET is the folder that holds a backup set, or an FTP directory:\n"
+        "ftp://user:password@host[:port]/path (%%40 for an @ in the password).\n"
+        "SOURCE is a drive or folder.\n");
 }
 
 static void when(char *buf, size_t n, int64_t t)

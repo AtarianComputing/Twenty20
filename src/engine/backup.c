@@ -359,7 +359,8 @@ int t20_backup(t20_set *s, const t20_backup_opts *o, t20_backup_result *res)
     res->session = j.session;
 
     /* never back up the set into itself */
-    if (t20_stat_dir(t20_store_where(s->st), &skip[0]) == T20_OK) nskip = 1;
+    if (t20_store_local(s->st) && t20_stat_dir(t20_store_where(s->st), &skip[0]) == T20_OK)
+        nskip = 1;
 
     for (i = 0; i < o->nsources && r == T20_OK; i++) {
         char *src = t20_path_norm(o->sources[i]);

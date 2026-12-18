@@ -2,7 +2,7 @@
  * Twenty20 engine: where a backup set's files live.
  *
  * A store holds the set's flat list of files (SET.INF, segments, the catalog
- * copy). Folder sets keep them in a directory; FTP sets (later) on a server.
+ * copy). Folder sets keep them in a directory; FTP sets on a server.
  * Everything above this layer only uses these calls.
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -17,8 +17,14 @@ typedef struct t20_in t20_in;     /* a file being read */
 
 typedef int (*t20_listfn)(const char *name, uint64_t size, void *ctx);
 
-/* a Folder store; make creates the directory if it is missing */
+/* a store: a folder, or an FTP directory given as
+ * ftp://user:password@host:port/path; make creates the directory if it is
+ * missing */
+t20_store *t20_store_at(const char *where, int make);
 t20_store *t20_store_folder(const char *dir, int make);
+t20_store *t20_store_ftp(const char *url, int make);
+int t20_is_url(const char *where);                  /* ftp://... */
+int t20_store_local(const t20_store *st);           /* on a drive here */
 void t20_store_close(t20_store *st);
 const char *t20_store_where(const t20_store *st);   /* for messages */
 

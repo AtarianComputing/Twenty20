@@ -143,7 +143,7 @@ t20_set *t20_set_create(const char *dir, const char *name, uint64_t seg_limit)
     t20_set *s;
     seglist l;
 
-    t20_store *st = t20_store_folder(dir, 1);
+    t20_store *st = t20_store_at(dir, 1);
     if (!st) return NULL;
     if (list_segments(st, &l) != T20_OK) {
         t20_store_close(st);
@@ -172,7 +172,7 @@ t20_set *t20_set_create(const char *dir, const char *name, uint64_t seg_limit)
 static t20_set *open_set(const char *dir, int want_catalog)
 {
     t20_set *s;
-    t20_store *st = t20_store_folder(dir, 0);
+    t20_store *st = t20_store_at(dir, 0);
 
     if (!st) return NULL;
     s = t20_alloc(sizeof *s);
