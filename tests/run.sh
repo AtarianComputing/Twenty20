@@ -252,6 +252,19 @@ rm -f rs/CATALOG.BAK
 t20 rebuild rs > /dev/null
 check "rebuild over a damaged catalog" 2 "$(sessions rs)"
 
+# ==== restore after a crash ==========================================================================
+cp -a r r2                                         # as the last finished backup has it
+mk r/crash1.txt "one" "2026-07-01 10:00:00"
+mk r/crash2.txt "two" "2026-07-01 10:00:00"
+t20 backup rs r --test-crash-after 1 > /dev/null
+t20 restore rs r --to out6 > /dev/null
+check "after a crash: restore gives the last finished backup" 0 "$(same_tree r2 out6; echo $?)"
+t20 backup rs r > /dev/null
+t20 restore rs r --to out7 > /dev/null
+check "after a crash and a new backup: restore gives it" 0 "$(same_tree r out7; echo $?)"
+t20 restore rs r --to out8 --session 2 > /dev/null
+check "after a crash: older Snapshots still restore" 0 "$(same_tree r2 out8; echo $?)"
+
 echo "$n tests, $( [ $fail = 0 ] && echo 'all passed' || echo 'some FAILED')"
 [ $fail = 0 ] || { echo "--- log ---"; cat log.txt; }
 exit $fail
