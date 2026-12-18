@@ -161,6 +161,11 @@ long t20_in_read(t20_in *i, void *p, uint32_t n)
     return (long)r;
 }
 
+int t20_in_seek(t20_in *i, uint64_t offset)
+{
+    return fseeko(i->f, (off_t)offset, SEEK_SET) == 0 ? T20_OK : T20_ERR;
+}
+
 void t20_in_close(t20_in *i)
 {
     if (!i) return;

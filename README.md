@@ -15,9 +15,9 @@ it up.
 - **Restore** a whole drive, files from any backup, or search every backup
   for all versions of a file.
 
-> **Status:** in development. The backup engine works from the command line
-> (`T20CLI.TTP`, below); restoring and the GEM program come next. Don't rely on
-> it for real backups yet: until restore exists, a set can't be read back.
+> **Status:** in development. Backing up and restoring work from the command
+> line (`T20CLI.TTP`, below); the GEM program comes next. It hasn't been tried
+> on real hardware yet: keep your usual backups too.
 
 ## Command line: T20CLI.TTP
 
@@ -26,8 +26,14 @@ t20cli newset SET --name NAME [--segment-mb N]   make a backup set in folder SET
 t20cli backup SET SOURCE... [--selector NAME]    back up drives or folders into it
                             [--recycle] [--no-verify]
 t20cli list SET [--files | --snapshot SOURCE]    what the set holds
+t20cli snapshots SET                             every Snapshot, by session
+t20cli restore SET SOURCE --to DIR               restore a Snapshot (below)
+               [--session N] [--method M] [PATH...]
+t20cli find SET PATTERN                          every stored version of a file
+t20cli get SET ID... --to DIR [--folders]        restore versions found with find
 t20cli verify SET                                read the whole set back and check it
 t20cli update SET                                bring the catalog up to date
+t20cli rebuild SET                               make a new catalog from the segments
 t20cli selectors                                 list the selectors
 ```
 
@@ -39,6 +45,26 @@ For example: `t20cli newset D:\BACKUP\MAIN --name Main`, then
   `programs` and `system` (`AUTO`, `MINT`, `GEMSYS`, `CPX` and the settings
   files at the top of the drive).
 - **Recycle** empties the set and starts it again.
+- **Restore** takes the latest Snapshot of a source, or the one from
+  `--session N` (see `t20cli snapshots`), and one of four methods:
+  - `retrieve` (the default): copies the files and folders into `DIR`. It
+    never replaces anything: a name already in use gets a `~1` name.
+  - `files`: copies just the files, all into `DIR`.
+  - `replace`: puts the files back where they were in `DIR`, replacing the
+    ones that differ. Files the Snapshot doesn't have are left alone.
+  - `volume` (needs `--yes`): makes `DIR` exactly as the Snapshot was, which
+    also removes everything the Snapshot doesn't have. The set you restore
+    from, and any other backup set in `DIR`, are left alone.
+
+  Give paths (relative to the source, `*` and `?` allowed) to restore only
+  those, e.g. `t20cli restore D:\BACKUP\MAIN C:\ --to C:\ --method replace
+  DOCS\LETTER.TXT`. Every file is written under a temporary name and checked
+  first, so a damaged copy in the set never replaces the file you have.
+- **Find** searches every backup: a pattern with a `/` matches the whole
+  path, otherwise just the name. `get` restores the versions it lists, by
+  their number.
+- **Rebuild** makes a new catalog from the segments, if `CATALOG.CAT` and
+  `CATALOG.BAK` are both lost or damaged.
 - **Verify** is on by default: after a backup, everything it wrote is read
   back and checked.
 - **The set is a folder** of files with 8.3 names: `SET.INF`, the catalog

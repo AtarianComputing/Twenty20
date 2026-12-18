@@ -138,6 +138,63 @@ out:
     return result;
 }
 
+int t20_seg_read_one(t20_store *st, uint32_t segno, uint64_t rec_off,
+                     t20_record *rec)
+{
+    char *name = t20_seg_name(segno);
+    t20_in *in = t20_store_open(st, name, rec_off);
+    uint8_t fixed[T20_REC_FIXED], crcb[4];
+    uint8_t *meta = NULL, *data = NULL;
+    uint32_t crc;
+
+    memset(rec, 0, sizeof *rec);
+    if (!in) {
+        free(name);
+        return T20_ERR;
+    }
+    if (read_n(in, fixed, sizeof fixed) != sizeof fixed ||
+        t20_get32(fixed) != T20_REC_MAGIC)
+        goto bad;
+    rec->type = fixed[4];
+    rec->flags = fixed[5];
+    rec->meta_len = t20_get32(fixed + 8);
+    rec->data_len = t20_get64(fixed + 12);
+    if (rec->meta_len > 0x100000u || rec->data_len > 0x7fffffffu) goto bad;
+    meta = t20_alloc(rec->meta_len + 1);
+    if (read_n(in, meta, rec->meta_len) != rec->meta_len || read_n(in, crcb, 4) != 4)
+        goto bad;
+    crc = t20_crc32(t20_crc32(0, fixed, sizeof fixed), meta, rec->meta_len);
+    if (crc != t20_get32(crcb)) goto bad;
+    data = t20_alloc((size_t)rec->data_len + 1);
+    if (read_n(in, data, (uint32_t)rec->data_len) != rec->data_len ||
+        read_n(in, crcb, 4) != 4)
+        goto bad;
+    rec->rec_off = rec_off;
+    rec->data_off = rec_off + sizeof fixed + rec->meta_len + 4;
+    rec->meta = meta;
+    rec->data = data;
+    rec->data_crc = t20_crc32(0, data, (size_t)rec->data_len);
+    rec->data_ok = rec->data_crc == t20_get32(crcb);
+    t20_in_close(in);
+    free(name);
+    return rec->data_ok ? T20_OK : T20_ERR;
+bad:
+    t20_log(T20_ERROR, "%s: damaged record at %lu", name, (unsigned long)rec_off);
+    free(meta);
+    free(data);
+    memset(rec, 0, sizeof *rec);
+    t20_in_close(in);
+    free(name);
+    return T20_ERR;
+}
+
+void t20_record_free(t20_record *rec)
+{
+    free((void *)rec->meta);
+    free((void *)rec->data);
+    memset(rec, 0, sizeof *rec);
+}
+
 int t20_filemeta_decode(const t20_record *rec, t20_filemeta *fm)
 {
     t20_rd r = { rec->meta, rec->meta_len, 0, 0 };

@@ -32,6 +32,7 @@ void t20_out_abort(t20_out *o);       /* close and remove: the file is unwanted 
 /* reading from an offset */
 t20_in *t20_store_open(t20_store *st, const char *name, uint64_t offset);
 long t20_in_read(t20_in *i, void *p, uint32_t n);   /* bytes read, 0 at end, -1 error */
+int t20_in_seek(t20_in *i, uint64_t offset);
 void t20_in_close(t20_in *i);
 
 int t20_store_list(t20_store *st, t20_listfn fn, void *ctx);

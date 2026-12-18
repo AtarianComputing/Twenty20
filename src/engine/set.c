@@ -169,7 +169,7 @@ t20_set *t20_set_create(const char *dir, const char *name, uint64_t seg_limit)
     return s;
 }
 
-t20_set *t20_set_open(const char *dir)
+static t20_set *open_set(const char *dir, int want_catalog)
 {
     t20_set *s;
     t20_store *st = t20_store_folder(dir, 0);
@@ -181,14 +181,28 @@ t20_set *t20_set_open(const char *dir)
         t20_set_close(s);
         return NULL;
     }
+    if (!want_catalog) {
+        s->cat = t20_cat_new(s->id);
+        return s;
+    }
     s->cat = t20_cat_load(st, s->id);
     if (!s->cat) {
-        t20_log(T20_ERROR, "%s: the catalog is missing or damaged",
+        t20_log(T20_ERROR, "%s: the catalog is missing or damaged: rebuild it",
                 t20_store_where(st));
         t20_set_close(s);
         return NULL;
     }
     return s;
+}
+
+t20_set *t20_set_open(const char *dir)
+{
+    return open_set(dir, 1);
+}
+
+t20_set *t20_set_open_nocatalog(const char *dir)
+{
+    return open_set(dir, 0);
 }
 
 void t20_set_close(t20_set *s)
@@ -411,6 +425,70 @@ int t20_set_update(t20_set *s)
     if (added && t20_cat_save(s->cat, s->st) != T20_OK) return T20_ERR;
     if (!added) t20_log(T20_INFO, "the catalog is up to date");
     return T20_OK;
+}
+
+/* ---- rebuild and older Snapshots -------------------------------------------------- */
+int t20_set_rebuild(t20_set *s)
+{
+    t20_cat_reset(s->cat);                /* next_segment = 1: read them all */
+    t20_log(T20_INFO, "Rebuilding the catalog from the segments");
+    if (t20_set_update(s) != T20_OK) return T20_ERR;
+    /* update saves only when it found sessions; an empty set still needs one */
+    return t20_cat_save(s->cat, s->st);
+}
+
+t20_snapshot *t20_set_snapshot(t20_set *s, const char *source, uint32_t session)
+{
+    t20_catalog *c = s->cat;
+    t20_snapshot *out = NULL;
+    const t20_snapshot *ref = NULL;
+    t20_record rec;
+    t20_snapmeta sm;
+    size_t i;
+
+    for (i = 0; i < c->nlatest; i++)
+        if (!strcmp(c->latest[i].source, source) &&
+            (!session || c->latest[i].session == session)) {
+            const t20_snapshot *l = &c->latest[i];
+            uint32_t k;
+            out = t20_alloc(sizeof *out);
+            *out = *l;
+            out->source = t20_strdup(l->source);
+            out->e = t20_alloc((size_t)l->count * sizeof *out->e + 1);
+            for (k = 0; k < l->count; k++) {
+                out->e[k] = l->e[k];
+                out->e[k].name = t20_strdup(l->e[k].name);
+            }
+            return out;
+        }
+    for (i = 0; i < c->nolder; i++)
+        if (!strcmp(c->older[i].source, source) && c->older[i].session == session)
+            ref = &c->older[i];
+    if (!ref) {
+        t20_log(T20_ERROR, "no Snapshot of %s from session %lu", source,
+                (unsigned long)session);
+        return NULL;
+    }
+    if (t20_seg_read_one(s->st, ref->seg, ref->rec_off, &rec) != T20_OK) return NULL;
+    if (rec.type != T20_REC_SNAPSHOT || t20_snapmeta_decode(&rec, &sm) != T20_OK) {
+        t20_log(T20_ERROR, "segment %lu: no Snapshot at %lu", (unsigned long)ref->seg,
+                (unsigned long)ref->rec_off);
+        t20_record_free(&rec);
+        return NULL;
+    }
+    out = t20_alloc(sizeof *out);
+    *out = *ref;
+    out->source = sm.source;
+    out->e = t20_snap_decode(rec.data, (size_t)rec.data_len, sm.count);
+    t20_record_free(&rec);
+    if (!out->e) {
+        t20_log(T20_ERROR, "the Snapshot of %s from session %lu is damaged", source,
+                (unsigned long)session);
+        t20_snapshot_free(out);
+        free(out);
+        return NULL;
+    }
+    return out;
 }
 
 /* ---- recycle ----------------------------------------------------------------- */

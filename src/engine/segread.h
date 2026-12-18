@@ -62,6 +62,12 @@ typedef struct {
 } t20_endmeta;
 int t20_endmeta_decode(const t20_record *rec, t20_endmeta *em);
 
+/* Read the record at rec_off in segment segno, keeping its meta and data
+ * (for Snapshots: don't use it for big files). Free with t20_record_free. */
+int t20_seg_read_one(t20_store *st, uint32_t segno, uint64_t rec_off,
+                     t20_record *rec);
+void t20_record_free(t20_record *rec);
+
 char *t20_seg_name(uint32_t segno);    /* allocated */
 
 #endif

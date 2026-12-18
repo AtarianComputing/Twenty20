@@ -25,6 +25,9 @@ typedef struct {
 t20_set *t20_set_create(const char *dir, const char *name, uint64_t seg_limit);
 /* open a set and its catalog */
 t20_set *t20_set_open(const char *dir);
+/* open a set whose catalog is missing or damaged, with an empty catalog
+ * (for t20_set_rebuild) */
+t20_set *t20_set_open_nocatalog(const char *dir);
 void t20_set_close(t20_set *s);
 
 /* Look for segments the catalog doesn't know. Unfinished ones (a backup
@@ -36,6 +39,14 @@ int t20_set_check(t20_set *s);
 /* Add finished sessions the catalog lacks, from the segments; unfinished
  * segments are put aside as in t20_set_check. Saves the catalog. */
 int t20_set_update(t20_set *s);
+
+/* Recreate the catalog from all the segments (the old one is kept as
+ * CATALOG.BAK). Saves the catalog. */
+int t20_set_rebuild(t20_set *s);
+
+/* the Snapshot of source from session (0: the latest), with entries;
+ * free with t20_snapshot_free and free() */
+t20_snapshot *t20_set_snapshot(t20_set *s, const char *source, uint32_t session);
 
 /* Recycle: remove every segment and empty the catalog (the set and its
  * name stay). Saves the catalog. */
