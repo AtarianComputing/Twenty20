@@ -45,8 +45,7 @@ it up.
 
 ## Why Twenty20
 
-I've used Retrospect since the days of the 68K Macs, and I still use it on
-my Macs today. It does one job and does it well: every backup goes into a backup set
+I've used Retrospect on 68K Macs for years, and I still do. It does one job and does it well: every backup goes into a backup set
 that remembers every version of every file, the next backup copies only
 what has changed, and getting a file back means picking a date and a name
 instead of digging through old copies. When something goes wrong, the
