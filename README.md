@@ -43,6 +43,9 @@ The main window has five tabs, each with its commands:
 - **Tools:** *Verify*, *Update Catalog*, *Rebuild Catalog*, and the look.
 - **Sets:** *Backup Sets...* (make, add existing, forget) and *Volumes...*
   (drives, and Subvolumes: folders backed up as if they were drives).
+  A set lives in a folder (a drive, an NFS mount) or on an **FTP server**:
+  give the server (`name` or `address`, `:port` if not 21), user, password
+  and directory. Twenty20 makes the directory if it isn't there.
 - **Selectors:** the built-in selectors.
 - **Reports:** the *Log*: everything Twenty20 has done, and any problems.
 
@@ -52,12 +55,14 @@ AES buttons in the system font, so it looks like the rest of your desktop).
 Choose on the Tools tab, or with `look =` in `TWENTY20.CNF`.
 
 Twenty20 keeps its settings in `TWENTY20.CNF` and its log in `TWENTY20.LOG`,
-next to the program.
+next to the program. FTP passwords are kept in `TWENTY20.CNF` as typed, so
+keep that file to yourself; the windows and the log never show them.
 
 ## Command line: T20CLI.TTP
 
 ```
 t20cli newset SET --name NAME [--segment-mb N]   make a backup set in folder SET
+                                                 (or ftp://user:password@host/dir)
 t20cli backup SET SOURCE... [--selector NAME]    back up drives or folders into it
                             [--recycle] [--no-verify]
 t20cli list SET [--files | --snapshot SOURCE]    what the set holds
@@ -132,7 +137,9 @@ make testapp      # build/t20test.app: the GEM program with test scripts
 `wsl-build.sh test` for the tests. `tests/aranym-cli.sh` runs `T20CLI.TTP`
 inside ARAnyM (FreeMiNT with memory protection) on the atari-workbench setup;
 `tests/aranym-gui.sh` plays `tests/gui-test.txt` in the GEM program there and
-takes screenshots.
+takes screenshots. `tests/ftp.sh` (part of `make test`) checks FTP sets
+against `tests/ftpd.py`, a small FTP server in Python; `tests/aranym-ftp.sh`
+runs the GEM program against it in ARAnyM, on a network of their own.
 
 ## Licence
 

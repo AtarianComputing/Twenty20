@@ -45,6 +45,7 @@ enum {
 #define CF_RIGHT    8       /* label: right-aligned in its rectangle */
 #define CF_CANCEL   16      /* button: Esc presses it */
 #define CF_GREY     32      /* label: grey text */
+#define CF_SECRET   64      /* field: shows * for each letter */
 
 /* special ids for ui_win.action */
 #define UI_CLOSE  (-1)      /* the window's closer */

@@ -1,0 +1,55 @@
+# Twenty20 GUI test over FTP (tests/aranym-ftp.sh): make a set on the test
+# server, back up to it, restore from it. The server is 192.168.0.1:2121.
+wait 30
+press Sets
+press sets
+wait 5
+press new
+wait 5
+type Remote
+press ftp
+wait 3
+set host 192.168.0.1:2121
+set user t20
+set password s3cr@t
+set directory /sets/remote
+mark 01-new-ftp-set
+press make
+wait 20
+mark 02-sets
+press close
+press Backup
+press backup
+wait 5
+press destination
+wait 5
+select sets 0
+press choose
+wait 10
+mark 03-summary
+press backup
+wait 400
+mark 04-done
+press ok
+press restore
+wait 3
+press snapshot
+wait 3
+select sets 0
+press choose
+wait 10
+mark 05-choose-backup
+press choose
+wait 10
+set to C:\T20FTP\OUT
+press files
+wait 5
+press all
+twist files 0
+mark 06-browser
+press ok
+press restore
+wait 400
+mark 07-restored
+press ok
+quit

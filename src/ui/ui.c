@@ -586,6 +586,15 @@ static void draw_field(const ui_win *w, const ui_ctl *c, GRECT r)
 {
     short start = 0, avail = r.g_w - 8, ty = r.g_y + (r.g_h - hchar) / 2;
     int focus = w->focus >= 0 && &w->c[w->focus] == c;
+    char stars[256];
+    const char *buf = c->buf;
+    if (c->flags & CF_SECRET) {             /* a password */
+        size_t k = strlen(c->buf);
+        if (k > sizeof stars - 1) k = sizeof stars - 1;
+        memset(stars, '*', k);
+        stars[k] = 0;
+        buf = stars;
+    }
 
     ui_fill(r.g_x, r.g_y, r.g_w, r.g_h, C_WHITE);
     if (ui_look == LOOK_ATARI) {
@@ -594,14 +603,14 @@ static void draw_field(const ui_win *w, const ui_ctl *c, GRECT r)
         bevel(&r, 1);
         frame(r.g_x + 1, r.g_y + 1, r.g_w - 2, r.g_h - 2, C_BLACK);
     }
-    while (start < c->cur && text_w_n(c->buf + start, c->cur - start, 0) > avail - 2) start++;
+    while (start < c->cur && text_w_n(buf + start, c->cur - start, 0) > avail - 2) start++;
     {   /* what fits from start */
-        short n = (short)strlen(c->buf + start);
-        while (n > 0 && text_w_n(c->buf + start, n, 0) > avail) n--;
-        text_n(r.g_x + 4, ty, c->buf + start, n, C_BLACK, 0);
+        short n = (short)strlen(buf + start);
+        while (n > 0 && text_w_n(buf + start, n, 0) > avail) n--;
+        text_n(r.g_x + 4, ty, buf + start, n, C_BLACK, 0);
     }
     if (focus) {
-        short cx = r.g_x + 4 + text_w_n(c->buf + start, c->cur - start, 0);
+        short cx = r.g_x + 4 + text_w_n(buf + start, c->cur - start, 0);
         line(cx, r.g_y + 3, cx, r.g_y + r.g_h - 4, C_BLACK);
     }
 }

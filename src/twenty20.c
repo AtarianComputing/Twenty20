@@ -34,6 +34,7 @@
 #include "engine/restore.h"
 #include "engine/select.h"
 #include "engine/set.h"
+#include "engine/store.h"
 #include "ui/ui.h"
 
 #define MAXSETS  16
@@ -71,7 +72,8 @@ static char *trim(char *s)
     return s;
 }
 
-static void copy(char *d, const char *s, size_t n)
+/* copies what fits (not inlined: GCC would warn wherever it might not fit) */
+__attribute__((noinline)) static void copy(char *d, const char *s, size_t n)
 {
     snprintf(d, n, "%s", s);
 }
@@ -519,52 +521,148 @@ static int choose_folder(const char *title, char *out, size_t n)
     return 1;
 }
 
-/* ---- New Set ----------------------------------------------------------------- */
-enum { N_NAME = 1, N_FOLDER, N_CHOOSE, N_CANCEL, N_MAKE };
-static char ns_name[40], ns_folder[PATHLEN];
+/* ---- where a set is: shown without its password ------------------------------- */
+static void show_where(const char *loc, char *out, size_t n)
+{
+    const char *p, *at, *colon;
+    copy(out, loc, n);
+    if (!t20_is_url(loc)) return;
+    p = loc + 6;
+    at = strchr(p, '@');
+    colon = strchr(p, ':');
+    if (at && colon && colon < at && (!strchr(p, '/') || at < strchr(p, '/')))
+        snprintf(out, n, "%.*s%s", (int)(colon - loc), loc, at);
+}
+
+/* ---- New Set, and Add Existing ---------------------------------------------------- */
+enum { N_NAME = 1, N_FOLDER, N_CHOOSE, N_CANCEL, N_MAKE, N_LOCAL, N_FTP, N_HOST, N_USER,
+       N_PASS, N_DIR };
+static char ns_name[40], ns_folder[PATHLEN], ns_loc[PATHLEN + 140];
+static char ns_host[64], ns_user[40], ns_pass[40], ns_dir[PATHLEN];
+static int ns_kind;                   /* 0: a folder, 1: an FTP server */
+static int ns_existing;               /* adding a set that is already there */
+
+static short ns_row(ui_win *w, short y, short id, const char *label, char *buf, short len,
+                    const char *tag, short wd)
+{
+    short lw = ui_text_w("Directory:", 0) + 14;
+    ui_ctl *c;
+    ui_add(w, CT_LABEL, 0, 12, y + 3, lw, hchar, label);
+    c = ui_add(w, CT_FIELD, id, 12 + lw, y, wd ? wd : w->ww - lw - 24, hchar + 6, NULL);
+    c->buf = buf; c->len = len; c->cur = (short)strlen(buf); c->tag = tag;
+    return y + hchar + 6 + 8;
+}
 
 static void ns_build(ui_win *w)
 {
-    short W = w->ww, fh = hchar + 6, bh = ui_button_h();
+    short W = w->ww, bh = ui_button_h(), y = 12, lw = ui_text_w("Directory:", 0) + 14;
     ui_ctl *c;
-    ui_add(w, CT_LABEL, 0, 12, 14, 80, hchar, "Name:");
-    c = ui_add(w, CT_FIELD, N_NAME, 96, 11, W - 108, fh, NULL);
-    c->buf = ns_name; c->len = sizeof ns_name; c->cur = (short)strlen(ns_name); c->tag = "name";
-    ui_add(w, CT_LABEL, 0, 12, 46, 80, hchar, "Folder:");
-    c = ui_add(w, CT_FIELD, N_FOLDER, 96, 43, W - 108 - 100, fh, NULL);
-    c->buf = ns_folder; c->len = sizeof ns_folder; c->cur = (short)strlen(ns_folder); c->tag = "folder";
-    ui_add(w, CT_BUTTON, N_CHOOSE, W - 104, 42, 92, bh, "Choose...");
-    c = ui_add(w, CT_TEXT, 0, 96, 76, W - 108, 3 * (ui_line_h(1) + 1),
-               "Twenty20 keeps the set in this folder and makes the folder if it "
-               "isn't there. Give the set a folder of its own, on another drive "
-               "than the ones you back up.");
-    c->flags = CF_SMALL;
+    if (!ns_existing) y = ns_row(w, y, N_NAME, "Name:", ns_name, sizeof ns_name, "name", 0);
+    ui_add(w, CT_LABEL, 0, 12, y, lw, hchar, "Where:");
+    c = ui_add(w, CT_RADIO, N_LOCAL, 12 + lw, y, 100, hchar, "Folder");
+    c->val = &ns_kind; c->ival = 0; c->tag = "local";
+    c = ui_add(w, CT_RADIO, N_FTP, 12 + lw + 110, y, 140, hchar, "FTP server");
+    c->val = &ns_kind; c->ival = 1; c->tag = "ftp";
+    y += hchar + 12;
+    if (ns_kind == 0) {
+        short bw = ui_text_w("Choose...", 0) + 24;
+        ns_row(w, y, N_FOLDER, "Folder:", ns_folder, sizeof ns_folder, "folder",
+               W - lw - 24 - bw - 8);
+        ui_add(w, CT_BUTTON, N_CHOOSE, W - bw - 12, y - 1, bw, bh, "Choose...");
+        y += hchar + 6 + 10;
+        c = ui_add(w, CT_TEXT, 0, 12 + lw, y, W - lw - 24, 3 * (ui_line_h(1) + 1),
+                   ns_existing ? "The folder that holds the set (its SET.INF)."
+                   : "Twenty20 keeps the set in this folder and makes the folder if it "
+                     "isn't there. Give the set a folder of its own, on another drive "
+                     "than the ones you back up.");
+        c->flags = CF_SMALL;
+    } else {
+        y = ns_row(w, y, N_HOST, "Server:", ns_host, sizeof ns_host, "host", 0);
+        y = ns_row(w, y, N_USER, "User:", ns_user, sizeof ns_user, "user", 160);
+        y = ns_row(w, y, N_PASS, "Password:", ns_pass, sizeof ns_pass, "password", 160);
+        w->c[w->n - 1].flags |= CF_SECRET;
+        y = ns_row(w, y, N_DIR, "Directory:", ns_dir, sizeof ns_dir, "directory", 0);
+        c = ui_add(w, CT_TEXT, 0, 12 + lw, y - 2, W - lw - 24, 2 * (ui_line_h(1) + 1),
+                   "Server: a name or address, :port if not 21. The password is kept in "
+                   "TWENTY20.CNF as it is typed.");
+        c->flags = CF_SMALL | CF_GREY;
+    }
     c = ui_add(w, CT_BUTTON, N_CANCEL, W - 2 * 92 - 20, w->wh - bh - 12, 92, bh, "Cancel");
     c->flags = CF_CANCEL; c->tag = "cancel";
-    c = ui_add(w, CT_BUTTON, N_MAKE, W - 92 - 12, w->wh - bh - 12, 92, bh, "Make");
+    c = ui_add(w, CT_BUTTON, N_MAKE, W - 92 - 12, w->wh - bh - 12, 92, bh,
+               ns_existing ? "Add" : "Make");
     c->flags = CF_DEFAULT; c->tag = "make";
+}
+
+/* a part of an ftp:// address: %XX for what would confuse it */
+static void url_part(char *o, size_t n, const char *s)
+{
+    size_t k = 0;
+    for (; *s && k + 4 < n; s++) {
+        if (*s == '@' || *s == ':' || *s == '/' || *s == '%' || *s == ' ')
+            k += (size_t)sprintf(o + k, "%%%02X", (unsigned char)*s);
+        else
+            o[k++] = *s;
+    }
+    o[k] = 0;
+}
+
+/* ns_loc from the fields; 0 if something is missing */
+static int ns_location(void)
+{
+    char u[130], p[130], d[PATHLEN], *q;
+    if (ns_kind == 0) {
+        if (!*trim(ns_folder)) { alert(1, "Choose a folder for the backup set.", " OK "); return 0; }
+        copy(ns_loc, ns_folder, sizeof ns_loc);
+        return 1;
+    }
+    if (!*trim(ns_host)) { alert(1, "Type the FTP server's name or address.", " OK "); return 0; }
+    copy(d, trim(ns_dir), sizeof d);
+    for (q = d; *q; q++) if (*q == '\\') *q = '/';
+    url_part(u, sizeof u, *trim(ns_user) ? ns_user : "anonymous");
+    url_part(p, sizeof p, ns_pass);
+    if (snprintf(ns_loc, sizeof ns_loc, "ftp://%s:%s@%s%s%s", u, p, trim(ns_host),
+                 d[0] == '/' ? "" : "/", d) >= PATHLEN) {
+        alert(1, "The server, user, password and directory are too long together.", " OK ");
+        return 0;
+    }
+    return 1;
 }
 
 static int ns_action(ui_win *w, short id, short how)
 {
     t20_set *s;
+    char where[PATHLEN];
     (void)how;
     switch (id) {
+    case N_LOCAL:
+    case N_FTP:
+        ui_rebuild(w);
+        return 0;
     case N_CHOOSE:
-        if (choose_folder("Folder for the backup set", ns_folder, sizeof ns_folder)) {
-            ui_find(w, N_FOLDER)->cur = (short)strlen(ns_folder);
-            ui_redraw_ctl(w, N_FOLDER);
-        }
+        if (choose_folder(ns_existing ? "Folder of a backup set" : "Folder for the backup set",
+                          ns_folder, sizeof ns_folder))
+            ui_rebuild(w);
         return 0;
     case N_MAKE:
-        if (!*trim(ns_name)) { alert(1, "Give the backup set a name.", " OK "); return 0; }
-        if (!*trim(ns_folder)) { alert(1, "Choose a folder for the backup set.", " OK "); return 0; }
+        if (!ns_existing && !*trim(ns_name)) {
+            alert(1, "Give the backup set a name.", " OK ");
+            return 0;
+        }
+        if (!ns_location()) return 0;
         last_err[0] = 0;
-        s = t20_set_create(ns_folder, ns_name, 0);
-        if (!s) { err_alert("The backup set couldn't be made."); return 0; }
-        app_log("Made the backup set \"%s\" in %s", s->name, ns_folder);
+        graf_mouse(BUSY_BEE, NULL);
+        s = ns_existing ? t20_set_open_nocatalog(ns_loc) : t20_set_create(ns_loc, ns_name, 0);
+        graf_mouse(ARROW, NULL);
+        if (!s) {
+            err_alert(ns_existing ? "There is no backup set there."
+                                  : "The backup set couldn't be made.");
+            return 0;
+        }
+        show_where(ns_loc, where, sizeof where);
+        app_log("%s the backup set \"%s\" in %s", ns_existing ? "Added" : "Made", s->name, where);
         t20_set_close(s);
-        set_add(ns_folder);
+        set_add(ns_loc);
         return 1;
     case N_CANCEL:
     case UI_CLOSE:
@@ -573,19 +671,24 @@ static int ns_action(ui_win *w, short id, short how)
     return 0;
 }
 
-static int new_set(char *made, size_t n)
+/* make a set (existing: add one that is there); its location goes in made */
+static int new_set(int existing, char *made, size_t n)
 {
     static ui_win w;
-    ns_name[0] = ns_folder[0] = 0;
+    short lines = 3 * (ui_line_h(1) + 1);
+    ns_existing = existing;
+    ns_name[0] = 0;
     memset(&w, 0, sizeof w);
     w.h = -1;
-    copy(w.title, " New Backup Set ", sizeof w.title);
-    w.ww = 440;
-    w.wh = 76 + 3 * (ui_line_h(1) + 1) + 14 + ui_button_h() + 12;
+    copy(w.title, existing ? " Add a Backup Set " : " New Backup Set ", sizeof w.title);
+    w.ww = 460;
+    /* tall enough for the FTP fields */
+    w.wh = 12 + (existing ? 0 : hchar + 14) + hchar + 12 + 4 * (hchar + 14) + lines + 14 +
+           ui_button_h() + 12;
     w.build = ns_build;
     w.action = ns_action;
     if (ui_modal(&w) != N_MAKE) return 0;
-    copy(made, ns_folder, n);
+    copy(made, ns_loc, n);
     return 1;
 }
 
@@ -602,7 +705,7 @@ static void s_cell(ui_win *w, short row, short col, char *b, size_t n)
     case 0: copy(b, si->name, n); break;
     case 1: if (si->ok) snprintf(b, n, "%lu", si->sessions); break;
     case 2: if (si->ok) fmt_size(b, n, si->bytes); break;
-    case 3: copy(b, cfg.sets[row], n); break;
+    case 3: show_where(cfg.sets[row], b, n); break;
     }
 }
 
@@ -617,7 +720,7 @@ static void s_build(ui_win *w)
     s_list.ncols = 4;
     s_list.colw[0] = 140; s_list.colw[1] = 70; s_list.colw[2] = 80;
     s_list.head[0] = "Name"; s_list.head[1] = "Backups"; s_list.head[2] = "Stored";
-    s_list.head[3] = "Folder";
+    s_list.head[3] = "Where";
     s_list.cell = s_cell;
     s_list.checks = NULL;
     c = ui_add(w, CT_LIST, S_LIST, 12, 10, W - 24, s_list_h(), NULL);
@@ -660,21 +763,14 @@ static int s_action(ui_win *w, short id, short how)
         ui_rebuild(w);
         return how == 1 && s_pick;        /* double click: choose */
     case S_NEW:
-        if (new_set(path, sizeof path)) {
+        if (new_set(0, path, sizeof path)) {
             sets_read();
             s_select_path(path);
             ui_rebuild(w);
         }
         return 0;
     case S_ADD:
-        path[0] = 0;
-        if (choose_folder("Folder of a backup set", path, sizeof path)) {
-            t20_set *s;
-            last_err[0] = 0;
-            s = t20_set_open_nocatalog(path);
-            if (!s) { err_alert("That folder doesn't hold a backup set."); return 0; }
-            t20_set_close(s);
-            set_add(path);
+        if (new_set(1, path, sizeof path)) {
             sets_read();
             s_select_path(path);
             ui_rebuild(w);
@@ -878,7 +974,7 @@ static int volumes_window(int pick)
 enum { B_SOURCES = 1, B_SRCBTN, B_DEST, B_DESTPATH, B_DESTBTN, B_SELECT, B_NORMAL,
        B_RECYCLE, B_VERIFY, B_CANCEL, B_GO };
 static ui_list b_list;
-static char b_setname[64];
+static char b_setname[64], b_destshow[PATHLEN];
 static const char *sel_items[8];
 static short nsel_items;
 
@@ -909,7 +1005,8 @@ static void b_build(ui_win *w)
 
     ui_add(w, CT_LABEL, 0, lx, y, vx - lx, hchar, "Destination:");
     ui_add(w, CT_LABEL, B_DEST, vx, y, vw, hchar, cfg.set[0] ? b_setname : "(none chosen)");
-    c = ui_add(w, CT_LABEL, B_DESTPATH, vx, y + hchar + 1, vw, ui_line_h(1), cfg.set);
+    show_where(cfg.set, b_destshow, sizeof b_destshow);
+    c = ui_add(w, CT_LABEL, B_DESTPATH, vx, y + hchar + 1, vw, ui_line_h(1), b_destshow);
     c->flags = CF_SMALL | CF_GREY;
     c = ui_add(w, CT_BUTTON, B_DESTBTN, W - bw - 12, y - 2, bw, bh, "Destination...");
     c->tag = "destination";
@@ -1005,7 +1102,7 @@ static void do_backup(void)
     o.verify = cfg.verify;
     o.progress = ex_progress;
     snprintf(title, sizeof title, " Backup to %s ", s->name);
-    app_log("Backup to \"%s\" (%s): %d source(s), selector %s%s", s->name, cfg.set,
+    app_log("Backup to \"%s\" (%s): %d source(s), selector %s%s", s->name, t20_store_where(s->st),
             cfg.nsrc, o.sel->name, cfg.recycle ? ", Recycle" : "");
     if (!ex_begin(title, "Starting", 1)) { t20_set_close(s); return; }
     k = t20_backup(s, &o, &r);
@@ -1071,7 +1168,7 @@ static void do_tool(int what)
     s = what == T_REBUILD ? t20_set_open_nocatalog(path) : t20_set_open(path);
     if (!s) { err_alert("The backup set can't be opened."); return; }
     snprintf(title, sizeof title, " %s: %s ", names[what], s->name);
-    app_log("%s: \"%s\" (%s)", names[what], s->name, path);
+    app_log("%s: \"%s\" (%s)", names[what], s->name, t20_store_where(s->st));
     if (!ex_begin(title, what == T_VERIFY ? "Verifying" : "Reading the segments", 0)) {
         t20_set_close(s);
         return;

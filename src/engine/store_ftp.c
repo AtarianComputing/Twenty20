@@ -11,6 +11,7 @@
  */
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -29,6 +30,7 @@
 #include "util.h"
 
 #define TIMEOUT 60              /* seconds without a byte before giving up */
+#define CONNECT_SECS 15         /* to reach the server */
 #define MAXIDLE 2               /* control connections kept for reuse */
 #define SKIP_MAX (256L * 1024)  /* a seek this far forward reads instead */
 
@@ -70,19 +72,32 @@ typedef struct {
 static const t20_store_ops ftp_ops;
 
 /* ---- sockets ------------------------------------------------------------------ */
-static int wait_fd(int fd, int wr)
+/* wait until the socket can be read or written: a fifth of a second at a
+ * time, letting the program redraw its windows in between */
+static int wait_secs(int fd, int wr, int secs)
 {
     fd_set s;
     struct timeval tv;
-    int r;
-    do {
+    int r, slices = secs * 5;
+    for (;;) {
         FD_ZERO(&s);
         FD_SET(fd, &s);
-        tv.tv_sec = TIMEOUT;
-        tv.tv_usec = 0;
+        tv.tv_sec = 0;
+        tv.tv_usec = 200000;
         r = select(fd + 1, wr ? NULL : &s, wr ? &s : NULL, NULL, &tv);
-    } while (r < 0 && errno == EINTR);
-    return r > 0;
+        if (r > 0) return 1;
+        if (r < 0 && errno != EINTR) return 0;
+        if (r == 0 && --slices <= 0) {
+            errno = ETIMEDOUT;
+            return 0;
+        }
+        t20_busy();
+    }
+}
+
+static int wait_fd(int fd, int wr)
+{
+    return wait_secs(fd, wr, TIMEOUT);
 }
 
 static int send_all(int fd, const void *p, size_t n)
@@ -110,13 +125,27 @@ static long recv_some(int fd, void *p, size_t n)
 
 static int connect_to(const struct sockaddr_in *a)
 {
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int fd = socket(AF_INET, SOCK_STREAM, 0), fl, err = 0;
+    socklen_t len = sizeof err;
     if (fd < 0) return -1;
+    /* without waiting, so a server that isn't there gives up in CONNECT_SECS */
+    fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
     if (connect(fd, (const struct sockaddr *)a, sizeof *a) != 0) {
-        close(fd);
-        return -1;
+        if (errno != EINPROGRESS && errno != EINTR) goto fail;
+        if (!wait_secs(fd, 1, CONNECT_SECS)) goto fail;
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err) {
+            if (err) errno = err;
+            goto fail;
+        }
     }
+    if (fl >= 0) fcntl(fd, F_SETFL, fl);
     return fd;
+fail:
+    err = errno;
+    close(fd);
+    errno = err;
+    return -1;
 }
 
 /* ---- the control connection ---------------------------------------------------- */
