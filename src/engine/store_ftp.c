@@ -123,11 +123,32 @@ static long recv_some(int fd, void *p, size_t n)
     return (long)k;
 }
 
-static int connect_to(const struct sockaddr_in *a)
+/* The TCP receive window of data connections, in KB (0: the system's).
+ * A small one keeps a fast server from sending more than a few packets
+ * at a time: some Atari network cards lose packets in longer bursts and
+ * then wait for TCP to resend. On a Raven 68060 a 4 KB window got 226 KB/s
+ * from a NAS where 8 KB and more got 40. T20_FTP_WINDOW changes it. */
+#define FTP_WINDOW_KB 4
+
+static int data_window(void)
+{
+    static int kb = -1;
+    if (kb < 0) {
+        const char *e = getenv("T20_FTP_WINDOW");
+        kb = e && *e ? atoi(e) : FTP_WINDOW_KB;
+        if (kb < 0) kb = 0;
+        if (kb > 64) kb = 64;
+    }
+    return kb * 1024;
+}
+
+/* rcvbuf: the receive window, set before connecting so the server sees it */
+static int connect_to(const struct sockaddr_in *a, int rcvbuf)
 {
     int fd = socket(AF_INET, SOCK_STREAM, 0), fl, err = 0;
     socklen_t len = sizeof err;
     if (fd < 0) return -1;
+    if (rcvbuf > 0) setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof rcvbuf);
     /* without waiting, so a server that isn't there gives up in CONNECT_SECS */
     fl = fcntl(fd, F_GETFL, 0);
     if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
@@ -253,7 +274,7 @@ static conn *login(ftpstore *st, int make)
 {
     conn *c = t20_alloc(sizeof *c);
     int k;
-    c->fd = connect_to(&st->addr);
+    c->fd = connect_to(&st->addr, 0);
     if (c->fd < 0) {
         t20_log(T20_ERROR, "%s: can't connect: %s", st->where, strerror(errno));
         free(c);
@@ -310,7 +331,7 @@ static int data_open(ftpstore *st, conn *c)
         return -1;
     }
     a.sin_port = htons((unsigned short)(v[4] * 256 + v[5]));
-    fd = connect_to(&a);
+    fd = connect_to(&a, data_window());
     if (fd < 0) t20_log(T20_ERROR, "%s: no data connection: %s", st->where, strerror(errno));
     return fd;
 }
