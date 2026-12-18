@@ -140,6 +140,118 @@ t20 verify set > /dev/null
 check "verify finds damage" 1 $?
 cp keep.seg set/S0000001.SEG
 
+# ==== restore ==================================================================================
+same_tree() {   # same_tree A B: same names, contents and file dates
+    [ "$(tree_of "$1")" = "$(tree_of "$2")" ] || return 1
+    diff -r --no-dereference "$1" "$2" > /dev/null || return 1
+    (cd "$1" && find . -type f -exec stat -c '%n %Y' {} + | LC_ALL=C sort) > d1.txt
+    (cd "$2" && find . -type f -exec stat -c '%n %Y' {} + | LC_ALL=C sort) > d2.txt
+    cmp -s d1.txt d2.txt
+}
+mk r/readme.txt "hello"
+mk r/docs/letter.txt "version one" "2026-05-01 10:00:00"
+mk r/docs/notes/todo.txt "todo"
+mkdir -p r/empty
+ln -s readme.txt r/link
+head -c 150000 /dev/urandom > r/docs/big.bin
+t20 newset rs --name "Restore" > /dev/null
+t20 backup rs r > /dev/null
+cp -a r r1                                         # how it was in session 1
+mk r/docs/letter.txt "version two, longer" "2026-05-02 10:00:00"
+t20 backup rs r > /dev/null
+
+t20 restore rs r --to out1 > /dev/null
+check "retrieve: the latest Snapshot comes back" 0 "$(same_tree r out1; echo $?)"
+t20 restore rs r --to out2 --session 1 > /dev/null
+check "retrieve: an older Snapshot comes back" 0 "$(same_tree r1 out2; echo $?)"
+check "snapshots lists both" 2 "$(t20 snapshots rs | wc -l | tr -d ' ')"
+
+check "retrieve: nothing to do the second time" "Restored 0 files (0 bytes), 5 already there, 0 folders made, 0 removed, 0 renamed, 0 errors" \
+      "$(t20 restore rs r --to out1)"
+mk out1/readme.txt "changed here"
+t20 restore rs r --to out1 > /dev/null
+check "retrieve: never replaces, renames instead" "hello" "$(cat out1/readme~1.txt)"
+check "retrieve: the file there is kept" "changed here" "$(cat out1/readme.txt)"
+
+t20 restore rs r --to out3 docs/notes > /dev/null
+check "retrieve: only the paths asked for" "docs
+docs/notes
+docs/notes/todo.txt" "$(tree_of out3)"
+t20 restore rs r --to out4 --method files > /dev/null
+check "files: all in one folder" "big.bin
+letter.txt
+link
+readme.txt
+todo.txt" "$(tree_of out4)"
+
+# replace: put back what changed or went missing, leave the rest
+cp -a r w
+mk w/docs/letter.txt "edited after the backup" "2026-06-01 10:00:00"
+rm w/docs/notes/todo.txt
+mk w/extra.txt "not in the backup"
+t20 restore rs r --to w --method replace > /dev/null
+check "replace: changed file put back" "version two, longer" "$(cat w/docs/letter.txt)"
+check "replace: missing file put back" "todo" "$(cat w/docs/notes/todo.txt)"
+check "replace: other files left alone" "not in the backup" "$(cat w/extra.txt)"
+
+# volume: exactly as it was
+t20 restore rs r --to w --method volume > /dev/null 2>&1
+check "volume: needs --yes" 2 $?
+mkdir -p w/newdir/deeper && mk w/newdir/deeper/x.txt "x"
+cp -a rs w/set                                     # restoring a drive from a set on it
+t20 restore w/set r --to w --method volume --yes > /dev/null
+[ -f w/set/SET.INF ] && [ -f w/set/S0000001.SEG ] && ok "volume: the set it restores from is left alone" \
+    || bad "volume: the set it restores from is left alone"
+t20 newset w/other --name "Other" > /dev/null
+t20 restore rs r --to w --method volume --yes > /dev/null
+[ -f w/other/SET.INF ] && ok "volume: another set in there is left alone" \
+    || bad "volume: another set in there is left alone"
+rm -r w/set w/other
+check "volume: exactly the Snapshot" 0 "$(same_tree r w; echo $?)"
+t20 restore rs r --to w2 --session 1 --method volume --yes > /dev/null
+check "volume: an older Snapshot into a new folder" 0 "$(same_tree r1 w2; echo $?)"
+
+# search, and getting old versions
+check "find: both versions" 2 "$(t20 find rs 'letter.*' | wc -l | tr -d ' ')"
+check "find with a path" 1 "$(t20 find rs '*/notes/*' | wc -l | tr -d ' ')"
+t20 find rs nothing.here > /dev/null
+check "find: nothing found exits 1" 1 $?
+old=$(t20 find rs letter.txt | awk -F'\t' '$2 == 1 {print $1}')
+t20 get rs "$old" --to got > /dev/null
+check "get: the old version" "version one" "$(cat got/letter.txt)"
+t20 get rs $(t20 find rs letter.txt | cut -f1) --to got > /dev/null
+check "get: the other version next to it" "version two, longer" "$(cat got/letter~1.txt)"
+t20 get rs "$old" --to got2 --folders > /dev/null
+check "get --folders: under the full path" "version one" "$(cat got2/r/docs/letter.txt)"
+
+# a damaged copy never replaces a good file
+cp rs/S0000001.SEG keep1.seg
+off=$(grep -abo 'version one' rs/S0000001.SEG | head -1 | cut -d: -f1)
+printf 'V' | dd of=rs/S0000001.SEG bs=1 seek="$off" conv=notrunc 2>/dev/null
+mk w3/docs/letter.txt "mine"
+t20 restore rs r --to w3 --session 1 --method replace docs/letter.txt > /dev/null
+check "damaged copy: restore reports it" 1 $?
+check "damaged copy: the file there is kept" "mine" "$(cat w3/docs/letter.txt)"
+[ ! -e w3/docs/T20RST.\$\$\$ ] && ok "damaged copy: no temporary file left" || bad "damaged copy: no temporary file left"
+cp keep1.seg rs/S0000001.SEG
+
+# ==== rebuild ====================================================================================
+t20 list rs --files | LC_ALL=C sort > before.txt
+rm rs/CATALOG.CAT rs/CATALOG.BAK
+t20 list rs > /dev/null
+check "no catalog: the set can't be opened" 1 $?
+t20 rebuild rs > /dev/null
+check "rebuild" 0 $?
+t20 list rs --files | LC_ALL=C sort > after.txt
+cmp -s before.txt after.txt && ok "rebuild: the same files" || bad "rebuild: the same files"
+check "rebuild: both sessions" 2 "$(sessions rs)"
+t20 restore rs r --to out5 --session 1 > /dev/null
+check "rebuild: older Snapshots still restore" 0 "$(same_tree r1 out5; echo $?)"
+printf 'garbage' > rs/CATALOG.CAT
+rm -f rs/CATALOG.BAK
+t20 rebuild rs > /dev/null
+check "rebuild over a damaged catalog" 2 "$(sessions rs)"
+
 echo "$n tests, $( [ $fail = 0 ] && echo 'all passed' || echo 'some FAILED')"
 [ $fail = 0 ] || { echo "--- log ---"; cat log.txt; }
 exit $fail

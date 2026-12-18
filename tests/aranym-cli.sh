@@ -34,6 +34,31 @@ echo 'changed' > src/docs/letter.txt
 run backup set c:/t20/src
 run list set --files
 run verify set
+run snapshots set
+run restore set c:/t20/src --to c:/t20/out1
+run restore set c:/t20/src --to c:/t20/out2 --session 1 docs
+echo "--- out2/docs/letter.txt: $(cat out2/docs/letter.txt)"
+echo 'edited' > src/docs/letter.txt
+echo 'extra' > src/extra.txt
+run restore set c:/t20/src --to c:/t20/src --method replace
+echo "--- src/docs/letter.txt: $(cat src/docs/letter.txt)"
+run restore set c:/t20/src --to c:/t20/src --method volume --yes
+echo "--- src/extra.txt is $(test -e src/extra.txt && echo still there || echo gone)"
+run find set letter.txt
+run get set 3 --to c:/t20/got
+echo "--- got/letter.txt: $(cat got/letter.txt)"
+rm set/CATALOG.CAT set/CATALOG.BAK
+run rebuild set
+run list set
+# hostfs makes new all-capitals 8.3 names lower case (TEMP -> temp): compare without case
+names() { (cd "$1" && find . -type f | tr A-Z a-z | sort); }
+same=same
+[ "$(names out1)" = "$(names src)" ] || same=DIFFERENT
+for f in $(cd src && find . -type f); do
+    g=$(cd out1 && find . -type f | grep -ix "$f")
+    cmp -s "src/$f" "out1/$g" || same=DIFFERENT
+done
+echo "--- out1 vs src: $same"
 echo DONE
 } > out.txt 2>&1
 EOF
