@@ -11,75 +11,205 @@ it up.
   copied. A file that is already in the set is never stored twice.
 - **Snapshots:** each backup records every file and folder on the drive, so
   a drive can be restored exactly as it was.
-- **Backup sets** on a local drive, an NFS share or an FTP server.
+- **Backup sets** on a local drive, an NFS share or an FTP server, optionally
+  compressed.
 - **Restore** a whole drive, files from any backup, or search every backup
   for all versions of a file.
 - **Selectors** choose what is backed up: built-in ones, or your own rules by
   name, folder, size and date.
-- **Compression** (optional, per set) and **Duplicate**, which keeps a copy of
-  a folder up to date on another drive or a network drive.
+- **Duplicate** keeps a copy of a folder up to date on another drive or a
+  network drive.
+- **Two looks:** Platinum, as [GoMiNT](https://github.com/AtarianComputing/GoMiNT),
+  or the plain Atari look of your AES.
 
-> **Status:** in development. The GEM program backs up, restores, duplicates,
-> verifies and looks after backup sets. It hasn't been tried on real hardware yet: keep
-> your usual backups too.
+![Twenty20's main window](docs/img/main.png)
 
-## The GEM program: TWENTY20.APP
+- [Installation](#installation)
+- [A first backup](#a-first-backup)
+- [Restoring](#restoring)
+- [Backup sets](#backup-sets): folders, NFS and FTP, compression
+- [Selectors](#selectors), [Duplicate](#duplicate), [Reports](#reports),
+  [Tools and Preferences](#tools-and-preferences)
+- [Files](#files), [Command line](#command-line-t20clittp)
+- [Requirements](#requirements), [Known limitations](#known-limitations)
+- [Building and testing](#building-and-testing), [Releases](#releases),
+  [Licence](#licence)
 
-The main window has five tabs, each with its commands:
+## Installation
 
-- **Backup:** *Backup...* opens the summary: the sources (drives and
-  Subvolumes), the destination (a backup set), the selector, Normal or
-  Recycle, and Verify. It remembers all of it, so a repeat backup is
-  *Backup...*, *Backup*. While it works you see the file, the files and data
-  done, the speed and the time, with *Pause* and *Stop*.
+1. Unpack the release zip and copy its `TWENTY20` folder anywhere, for
+   example `C:\TWENTY20`. It holds `TWENTY20.APP`, the command-line tool
+   `T20CLI.TTP` and the two fonts of the Platinum look.
+2. Start `TWENTY20.APP`. It keeps its settings (`TWENTY20.CNF`), your own
+   selectors (`SELECT.CNF`) and its log (`TWENTY20.LOG`) in its own folder,
+   so keep that folder somewhere it can write.
 
-  *Restore...* offers three ways back:
-  - *Whole Volume:* a drive or Subvolume made exactly as it was in a backup
-    (what the backup didn't have is removed).
-  - *Files from a Backup:* *Files Chosen...* shows what the backup held as a
-    tree. Mark files and folders (a folder partly marked shows a dash), sort
-    by name, size or date with the column titles, and *Find...* marks by
-    name. Then replace the files that differ, copy in without replacing
-    anything, or put everything into one folder.
-  - *Find Files:* search every backup in a set by name (`let1` finds names
-    with `let1` in them; `*` and `?` work too), mark what you want, and
-    restore it, with or without the folders it was in.
+## A first backup
 
-  *Duplicate...* copies a folder (or a whole drive) to another folder, on
-  another drive or a network drive, leaving the files that are already the
-  same alone. With *Remove what isn't in the source* the copy becomes a
-  mirror; a folder that holds a backup set is never touched.
-- **Tools:** *Verify*, *Update Catalog*, *Rebuild Catalog*, and
-  *Preferences...*: the look, compression for new sets, verifying, the size of
-  the log.
-- **Sets:** *Backup Sets...* (make, add existing, forget) and *Volumes...*
-  (drives, and Subvolumes: folders backed up as if they were drives).
-  A set lives in a folder (a drive, an NFS mount) or on an **FTP server**:
-  give the server (`name` or `address`, `:port` if not 21), user, password
-  and directory. Twenty20 makes the directory if it isn't there.
-  *Compress the files* stores them packed (a fast LZ77 coder; ZIP, LZH, JPG,
-  MP3 and other packed files are stored as they are).
-- **Selectors:** the built-in selectors and your own. A selector of your own
-  has rules to back a file up and rules to leave it out (these win). A rule
-  looks at the file's name or the name of a folder it is in (is, contains,
-  starts with, ends with, or a pattern with `*` and `?`), and can add a size
-  (larger or smaller than so many KB) and a date (changed in the last, or not
-  for, so many days). They are kept in `SELECT.CNF` next to the program.
-- **Reports:** the *Backup Report* (every source in your sets, when it was
-  last backed up and how many backups there are), *Set Contents* (the
-  backups in a set) and the *Log*: everything Twenty20 has done, and any
-  problems.
+1. On the **Sets** tab, click *Backup Sets...*, then *New Set...*. Give the
+   set a name, and choose a folder for it on another drive than the ones you
+   back up (or an FTP server: see [Backup sets](#backup-sets)). *Make*.
+2. On the **Backup** tab, click *Backup...*. This is the summary:
 
-**Two looks:** `GoMiNT` (Platinum, as GoMiNT, with its fonts `JIBO09.FNT`
-and `JINN08.FNT` next to the program or in `C:\GEMSYS`) or `Atari` (plain
-AES buttons in the system font, so it looks like the rest of your desktop).
-Choose on the Tools tab, or with `look =` in `TWENTY20.CNF`.
+   ![The backup summary](docs/img/backup.png)
 
-Twenty20 keeps its settings in `TWENTY20.CNF` and its log in `TWENTY20.LOG`,
-next to the program. FTP passwords are kept in `TWENTY20.CNF` as typed, so
-keep that file to yourself; the windows and the log never show them.
+   - *Sources...*: tick the drives to back up. *Volumes...* on the Sets tab
+     adds **Subvolumes**: folders backed up as if they were drives.
+   - *Destination...*: the backup set.
+   - *Selecting*: which files (see [Selectors](#selectors)).
+   - *Normal* copies only what is new or changed; *Recycle* empties the set
+     first and copies everything.
+   - *Verify after the backup* reads back everything the backup wrote.
+3. *Backup*. You see the file at hand, the files and data done, the speed and
+   the time, with *Pause* and *Stop*:
+
+   ![A backup that has finished](docs/img/backup-done.png)
+
+Twenty20 remembers the summary, so the next backup is *Backup...*, *Backup*,
+and it copies only what has changed since. Stopping a backup, or a crash
+during one, leaves the set as it was before.
+
+## Restoring
+
+*Restore...* on the Backup tab asks for a set, then offers three ways back:
+
+- **Whole Volume:** a drive or Subvolume made exactly as it was in a backup
+  you choose. Files the backup didn't have are removed (the set itself, and
+  any other backup set on that drive, are left alone).
+- **Files from a Backup:** *Files Chosen...* shows what the backup held as a
+  tree. Mark files and folders (a folder partly marked shows a dash), sort by
+  name, size or date with the column titles, and *Find...* marks by name.
+
+  ![Choosing files to restore](docs/img/browser.png)
+
+  Then choose how: *Replace* the files that differ, *Retrieve* them into a
+  folder without replacing anything (a name in use gets a `~1` name), or put
+  them all into one folder.
+- **Find Files:** search every backup in a set by name (`let1` finds names
+  with `let1` in them; `*` and `?` work too), mark the versions you want, and
+  restore them, with or without the folders they were in.
+
+Every file is written under a temporary name and checked first, so a damaged
+copy in the set never replaces the file you have.
+
+## Backup sets
+
+*Backup Sets...* on the Sets tab makes new sets, adds sets you already have
+(*Add Existing...*, for example after reinstalling) and forgets the ones you
+no longer use (the files stay where they are).
+
+- **A folder:** on any drive, including a network drive mounted with NFS.
+- **An FTP server:** give the server (a name or address, `:port` if not 21),
+  user, password and directory. Twenty20 makes the directory if it isn't
+  there. Restores fetch only the parts of the set they need.
+
+  ![A backup set on an FTP server](docs/img/ftp-set.png)
+
+  The password is kept in `TWENTY20.CNF` as you typed it, so keep that file
+  to yourself. The windows and the log never show it.
+- **Compress the files:** chosen when the set is made, and used for every
+  backup into it. Sets take less room and backups take a little longer. Files
+  up to 2 MB are packed; larger files, files that don't get smaller, and
+  packed formats (ZIP, LZH, ARC, GIF, JPG, PNG, MP3 and so on) are stored as
+  they are.
+
+A set is a folder of files with 8.3 names: `SET.INF`, the catalog
+`CATALOG.CAT` (and the one before it, `CATALOG.BAK`) and the data in segments
+`S0000001.SEG` and on. Segments are only ever added to. Don't change the
+files in a set; copying the whole folder elsewhere is fine.
+
+## Selectors
+
+A selector chooses what a backup or a Duplicate copies. The built-in ones:
+
+| Selector | Chooses |
+|----------|---------|
+| All Files | everything |
+| All Except Temporary | no `*.TMP`, `*.BAK`, `*.$$$`, and no `TMP`, `TEMP` or `CACHE` folders |
+| Documents | no programs, and no system folders |
+| Programs | `PRG`, `APP`, `TOS`, `TTP`, `GTP`, `ACC` and the like |
+| System | `AUTO`, `MINT`, `GEMSYS`, `CPX` and `MAGIC`, and the settings files at the top of the drive |
+
+On the **Selectors** tab, *New...* makes your own. It has rules to back a file
+up, and rules to leave it out, which win:
+
+![Editing a selector](docs/img/selector.png)
+
+A rule looks at the file's name, or the name of a folder it is in. The name
+*is*, *contains*, *starts with* or *ends with* some text, or *matches* a
+pattern with `*` and `?`. A rule can also look only at the top of the source,
+and add a size (larger or smaller than so many KB) and a date (changed in the
+last so many days, or not changed for so many days). Upper and lower case
+are the same.
+
+Your selectors are kept in `SELECT.CNF`, one block each:
+
+```
+selector = Letters Only
+include = file let* smaller 10K
+exclude = folder games
+```
+
+A rule there is `file|folder PATTERN [top] [larger N] [smaller N] [newer DAYS]
+[older DAYS]`, with sizes in bytes or with `K` or `M`, and a pattern with
+spaces in `"quotes"`.
+
+## Duplicate
+
+*Duplicate...* on the Backup tab copies a folder (or a whole drive) to
+another folder: on another drive, or a network drive. Files that are already
+the same (size and date) are left alone, so the next Duplicate copies only
+what changed. Dates and attributes are kept.
+
+![Duplicate](docs/img/duplicate.png)
+
+*Remove what isn't in the source* makes the copy a mirror: files and folders
+the source doesn't have are deleted. Twenty20 asks before it starts, and never
+touches a folder that holds a backup set. A Duplicate is a plain copy, not a
+backup set: it has one version of each file.
+
+## Reports
+
+- **Backup Report:** every source in your backup sets, when it was last
+  backed up, how long ago that was, and how many backups of it there are.
+
+  ![The Backup Report](docs/img/report.png)
+- **Set Contents:** the backups in a set: when, how many files, how much was
+  stored, and from which sources.
+- **Log:** everything Twenty20 has done, and any problems it found. The log
+  keeps its newest lines up to a size you set in Preferences.
+
+## Tools and Preferences
+
+- **Verify** reads a whole set back and checks every copy in it.
+- **Update Catalog** adds backups the catalog is missing, after the program
+  or the computer stopped during a backup.
+- **Rebuild Catalog** makes a new catalog from the set itself, if the catalog
+  is lost or damaged. Every copy in a set carries its full path, so this
+  always works.
+- **Preferences:** the look, compression for new sets, verifying after every
+  backup, and the size of the log.
+
+**The two looks:** *GoMiNT* (Platinum, as GoMiNT, in the fonts `JIBO09.FNT`
+and `JINN08.FNT` next to the program or in `C:\GEMSYS`; without them, the
+system font) or *Atari* (the AES's own buttons in the system font, so it looks
+like the rest of your desktop).
+
+![The Atari look](docs/img/atari-look.png)
+
+## Files
+
+Twenty20 keeps these in its own folder:
+
+| File | What it holds |
+|------|---------------|
+| `TWENTY20.CNF` | Settings: the look, fonts, your backup sets and Subvolumes, the last backup and Duplicate. Text, one `name = value` a line. |
+| `SELECT.CNF` | Your own selectors (see [Selectors](#selectors)). |
+| `TWENTY20.LOG` | The log. |
 
 ## Command line: T20CLI.TTP
+
+`T20CLI.TTP` does everything the program does, from a shell or a script.
 
 ```
 t20cli newset SET --name NAME [--segment-mb N]   make a backup set in folder SET
@@ -100,24 +230,15 @@ t20cli duplicate SOURCE DEST [--selector NAME]   copy a folder, leaving what is 
 t20cli selectors                                 list the selectors
 ```
 
-Put `--selectors FILE` first to use your own selectors from a `SELECT.CNF`,
-e.g. `t20cli --selectors C:\TWENTY20\SELECT.CNF backup D:\SETS\MAIN C:\
---selector "Letters Only"`. In the file, each selector is a `selector = NAME`
-line followed by `include =` and `exclude =` rules:
-`file|folder PATTERN [top] [larger N] [smaller N] [newer DAYS] [older DAYS]`,
-sizes in bytes or with `K` or `M`.
-
 For example: `t20cli newset D:\BACKUP\MAIN --name Main`, then
 `t20cli backup D:\BACKUP\MAIN C:\` as often as you like.
 
-- **Selectors:** `all` (the default), `notemp` (no `*.TMP`, `*.BAK`, `TMP`,
-  `TEMP` or `CACHE` folders), `documents` (no programs or system folders),
-  `programs` and `system` (`AUTO`, `MINT`, `GEMSYS`, `CPX` and the settings
-  files at the top of the drive), and your own.
-- **Compression** is set when the set is made (`--compress`) and applies to
-  every backup into it. Files up to 2 MB are packed; larger ones, and files
-  that don't get smaller, are stored as they are.
-- **Recycle** empties the set and starts it again.
+- **SET** is the folder that holds a set, or `ftp://user:password@host/dir`
+  (`%40` for an `@` in the password).
+- **Selectors:** `all` (the default), `notemp`, `documents`, `programs`,
+  `system`, or the name of one of your own. Put `--selectors FILE` first to
+  read your own: `t20cli --selectors C:\TWENTY20\SELECT.CNF backup
+  D:\BACKUP\MAIN C:\ --selector "Letters Only"`.
 - **Restore** takes the latest Snapshot of a source, or the one from
   `--session N` (see `t20cli snapshots`), and one of four methods:
   - `retrieve` (the default): copies the files and folders into `DIR`. It
@@ -131,21 +252,10 @@ For example: `t20cli newset D:\BACKUP\MAIN --name Main`, then
 
   Give paths (relative to the source, `*` and `?` allowed) to restore only
   those, e.g. `t20cli restore D:\BACKUP\MAIN C:\ --to C:\ --method replace
-  DOCS\LETTER.TXT`. Every file is written under a temporary name and checked
-  first, so a damaged copy in the set never replaces the file you have.
+  DOCS\LETTER.TXT`.
 - **Find** searches every backup: a pattern with a `/` matches the whole
   path, otherwise just the name. `get` restores the versions it lists, by
   their number.
-- **Rebuild** makes a new catalog from the segments, if `CATALOG.CAT` and
-  `CATALOG.BAK` are both lost or damaged.
-- **Verify** is on by default: after a backup, everything it wrote is read
-  back and checked.
-- **The set is a folder** of files with 8.3 names: `SET.INF`, the catalog
-  `CATALOG.CAT` (and the previous one, `CATALOG.BAK`) and the data in
-  segments, `S0000001.SEG` and on. Segments are only ever added to, never
-  changed. If a backup is stopped or the machine crashes, the next backup
-  renames the unfinished segment to `.CUT` and goes on; the set is as it was
-  before.
 
 Exit codes: 0 done; 1 done with errors (see the messages); 2 wrong
 arguments; 3 the catalog is out of date (run `t20cli update`); 4 stopped.
@@ -155,8 +265,19 @@ arguments; 3 the catalog is out of date (run `t20cli update`); 4 stopped.
 - FreeMiNT with XaAES, or MagiC.
 - A 68020-68060 CPU (TT, Falcon, Raven, ARAnyM).
 - 256 colours.
+- For FTP sets: a network (MiNT-Net under FreeMiNT, MagiCNet under MagiC).
 
-## Building
+## Known limitations
+
+- **Tested in ARAnyM under FreeMiNT only.** Real hardware and MagiC are still
+  to be tried: keep your usual backups too until they have been.
+- FTP passwords are kept in `TWENTY20.CNF` as typed.
+- Backups are started by hand: there is no scheduler.
+- The Backup Report shows when each source was backed up, not how many
+  files a backup couldn't read: that is in the log.
+- Duplicate copies between folders; it doesn't copy to FTP servers.
+
+## Building and testing
 
 With the m68k-atari-mintelf GCC 13 toolchain:
 
@@ -167,15 +288,39 @@ make testapp      # build/t20test.app: the GEM program with test scripts
 ```
 
 `wsl-build.sh` does the same in WSL: `wsl-build.sh` for the Atari builds,
-`wsl-build.sh test` for the tests. `tests/aranym-cli.sh` runs `T20CLI.TTP`
-inside ARAnyM (FreeMiNT with memory protection) on the atari-workbench setup;
-`tests/aranym-gui.sh` plays `tests/gui-test.txt` (or `gui-m6.txt`: selectors,
-compression, reports, Duplicate) in the GEM program there and takes
-screenshots. `tests/ftp.sh` (part of `make test`) checks FTP sets
-against `tests/ftpd.py`, a small FTP server in Python; `tests/aranym-ftp.sh`
-runs the GEM program against it in ARAnyM, on a network of their own.
+`wsl-build.sh test` for the tests, and `wsl-build.sh release` for the release
+zip (below).
+
+- `tests/run.sh` and `tests/ftp.sh` (both part of `make test`) check the
+  engine through `t20cli`: backups, every restore method, crashes, damaged
+  sets, selectors, compression and Duplicate. `tests/ftp.sh` runs the same
+  commands on an FTP set, against `tests/ftpd.py`, a small FTP server in
+  Python.
+- `tests/aranym-cli.sh` runs `T20CLI.TTP` inside ARAnyM (FreeMiNT with memory
+  protection) on the atari-workbench setup.
+- `tests/aranym-gui.sh` plays a script in the GEM program there and takes
+  screenshots: `tests/gui-test.txt` (backups and restores) or
+  `tests/gui-m6.txt` (selectors, compression, reports, Duplicate).
+  `tests/aranym-ftp.sh` runs the GEM program against the FTP server, on a
+  network of their own.
+
+## Releases
+
+Builds are published as GitHub releases of this repository. Set
+`T20_VERSION` in `src/version.h`, run `wsl-build.sh release` (it makes
+`dist/twenty20-VERSION.zip`), tag the version (`git tag vVERSION && git push
+origin vVERSION`) and attach the zip: `gh release create vVERSION
+dist/twenty20-VERSION.zip`. `dist/` is not part of the tree.
 
 ## Licence
 
 Twenty20 is free software under the GNU General Public License, version 3 or
-later. See [LICENSE](LICENSE).
+later. See [LICENSE](LICENSE). Its window drawing comes from GoMiNT, under the
+same licence.
+
+The licence covers Twenty20's own work. The release zip also holds
+`JIBO09.FNT` and `JINN08.FNT`, GEM fonts from the jinnee desktop, which keep
+their own terms.
+
+Twenty20 is modelled on the way classic Mac backup programs worked, but it
+shares no code, files or file formats with any of them.
