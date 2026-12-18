@@ -265,6 +265,90 @@ check "after a crash and a new backup: restore gives it" 0 "$(same_tree r out7; 
 t20 restore rs r --to out8 --session 2 > /dev/null
 check "after a crash: older Snapshots still restore" 0 "$(same_tree r2 out8; echo $?)"
 
+# ---- Fast compression ---------------------------------------------------------------------
+mkdir -p ctext
+i=0; while [ $i -lt 300 ]; do echo "Line $i of a text that repeats itself, as letters and logs do."; i=$((i + 1)); done > ctext/log.txt
+cp ctext/log.txt ctext/log2.txt
+head -c 100000 /dev/urandom > ctext/noise.bin
+i=0; while [ $i -lt 4000 ]; do echo "Report $i: the backup of drive C finished at $((i % 24)):00 with $((i * 7 % 100)) files copied."; i=$((i + 1)); done > ctext/report.txt
+printf 'zip' > ctext/packed.zip
+head -c 50000 /dev/zero > ctext/zeros.dat
+touch -d "2026-01-01 12:00:00" ctext/*
+t20 newset cset --name Packed --compress > /dev/null
+check "compressed set" "6 6 0 0" "$(t20 backup cset ctext | summary)"
+grep -q "compression = fast" cset/SET.INF && ok "SET.INF says compression" || bad "SET.INF says compression"
+stored=$(t20 list cset | sed -n 's/^Stored: .* \([0-9]*\) bytes$/\1/p')
+total=$(cat ctext/* | wc -c)
+[ "$stored" -lt $((total / 2)) ] && ok "compression stores less ($stored of $total)" || bad "compression stores less ($stored of $total)"
+check "compressed: verify" 0 "$(t20 verify cset > /dev/null; echo $?)"
+t20 restore cset ctext --to cout --method volume --yes > /dev/null
+diff -r ctext cout > /dev/null && ok "compressed: restores the same" || bad "compressed: restores the same"
+check "compressed: unchanged backup copies nothing" "6 0 6 0" "$(t20 backup cset ctext | summary)"
+t20 rebuild cset > /dev/null
+t20 restore cset ctext --to cout2 --method volume --yes > /dev/null
+diff -r ctext cout2 > /dev/null && ok "compressed: restores after a rebuild" || bad "compressed: restores after a rebuild"
+# damage a packed file: restore must notice
+mkdir -p one && cp ctext/report.txt one/
+t20 newset dset --name Damaged --compress > /dev/null
+t20 backup dset one > /dev/null
+printf 'XXXX' | dd of=dset/S0000001.SEG bs=1 seek=400 conv=notrunc 2>/dev/null
+t20 restore dset one --to cout3 > /dev/null
+[ $? -ne 0 ] && [ ! -f cout3/report.txt ] && ok "compressed: damage is found" || bad "compressed: damage is found"
+
+# ---- custom selectors ---------------------------------------------------------------------
+mkdir -p csrc/docs csrc/old csrc/Work/Cache
+head -c 3000 /dev/urandom > csrc/docs/big.txt
+echo small > csrc/docs/small.txt
+echo note > csrc/old/note.txt
+echo x > csrc/Work/Cache/c.dat
+echo y > csrc/Work/plan.doc
+touch -d "2020-01-01" csrc/old/note.txt
+cat > select.cnf <<'EOF'
+# test selectors
+selector = Big Text
+include = file *.txt larger 1K
+selector = Recent Work
+include = file * newer 30
+exclude = folder Cache
+exclude = file *.doc
+selector = Broken
+include = sometimes *.txt
+EOF
+sel() { "$CLI" --selectors select.cnf "$@" 2>&1; }
+sel selectors | grep -q "include  file \*.txt larger 1K" && ok "selectors: listed with rules" || bad "selectors: listed with rules"
+sel selectors | grep -q "line 9: not understood" && ok "selectors: a bad rule is reported" || bad "selectors: a bad rule is reported"
+t20 newset selset --name Sel > /dev/null
+check "selector by size" "1 1 0 0" "$(sel backup selset csrc --selector 'Big Text' | summary)"
+sel list selset --files | grep -q "docs/big.txt" && ok "selector by size: the big one" || bad "selector by size: the big one"
+check "selector by date and folder" "2 1 1 0" "$(sel backup selset csrc --selector 'Recent Work' | summary)"
+sel list selset --files | grep -q "old/note.txt\|Cache/c.dat\|plan.doc" && bad "selector by date: left out" || ok "selector by date: left out"
+
+# ---- Duplicate ----------------------------------------------------------------------------
+mkdir -p dsrc/sub/deeper dsrc/empty
+echo one > dsrc/a.txt
+head -c 200000 /dev/urandom > dsrc/sub/b.bin
+echo three > dsrc/sub/deeper/c.txt
+ln -s a.txt dsrc/link
+touch -d "2025-05-05 10:00:00" dsrc/a.txt
+dup() { "$CLI" duplicate "$@" 2>&1 | grep "^Duplicated"; }
+check "duplicate" "Duplicated 4 files: 4 copied (200010 bytes), 0 already the same, 3 folders made, 0 removed, 0 problems" "$(dup dsrc ddst)"
+diff -r --no-dereference dsrc ddst > /dev/null && ok "duplicate: the same" || bad "duplicate: the same"
+[ "$(stat -c %Y dsrc/a.txt)" = "$(stat -c %Y ddst/a.txt)" ] && ok "duplicate: dates kept" || bad "duplicate: dates kept"
+check "duplicate again copies nothing" "Duplicated 4 files: 0 copied (0 bytes), 4 already the same, 0 folders made, 0 removed, 0 problems" "$(dup dsrc ddst)"
+echo changed > dsrc/sub/deeper/c.txt
+echo extra > ddst/extra.txt
+mkdir -p ddst/oldset && echo set > ddst/oldset/SET.INF
+check "duplicate: a changed file" "Duplicated 4 files: 1 copied (8 bytes), 3 already the same, 0 folders made, 0 removed, 0 problems" "$(dup dsrc ddst)"
+[ -f ddst/extra.txt ] && ok "duplicate: keeps extras without --mirror" || bad "duplicate: keeps extras without --mirror"
+check "duplicate --mirror" "Duplicated 4 files: 0 copied (0 bytes), 4 already the same, 0 folders made, 1 removed, 0 problems" "$(dup dsrc ddst --mirror)"
+[ ! -f ddst/extra.txt ] && [ -f ddst/oldset/SET.INF ] && ok "mirror: extra gone, backup set kept" || bad "mirror: extra gone, backup set kept"
+check "duplicate into itself" "Duplicated 4 files: 4 copied (200012 bytes), 0 already the same, 3 folders made, 0 removed, 0 problems" "$(dup dsrc dsrc/copy)"
+[ ! -d dsrc/copy/copy ] && ok "duplicate into itself: no loop" || bad "duplicate into itself: no loop"
+rm -rf dsrc/copy
+"$CLI" duplicate dsrc/sub dsrc > /dev/null 2>&1
+[ $? -ne 0 ] && ok "duplicate: source inside the destination refused" || bad "duplicate: source inside the destination refused"
+check "duplicate with a selector" "Duplicated 3 files: 3 copied (200008 bytes), 0 already the same, 3 folders made, 0 removed, 0 problems" "$("$CLI" --selectors select.cnf duplicate dsrc dtxt --selector 'Recent Work' --no-verify 2>&1 | grep '^Duplicated')"
+
 echo "$n tests, $( [ $fail = 0 ] && echo 'all passed' || echo 'some FAILED')"
 [ $fail = 0 ] || { echo "--- log ---"; cat log.txt; }
 exit $fail

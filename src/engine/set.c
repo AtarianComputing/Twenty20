@@ -77,9 +77,11 @@ static int write_inf(t20_set *s)
         "name = %s\n"
         "id = %02x%02x%02x%02x%02x%02x%02x%02x\n"
         "created = %lld\n"
-        "segment_limit = %llu\n",
+        "segment_limit = %llu\n"
+        "compression = %s\n",
         s->name, s->id[0], s->id[1], s->id[2], s->id[3], s->id[4], s->id[5],
-        s->id[6], s->id[7], (long long)s->created, (unsigned long long)s->seg_limit);
+        s->id[6], s->id[7], (long long)s->created, (unsigned long long)s->seg_limit,
+        s->compress ? "fast" : "none");
     int r = t20_store_put(s->st, T20_SET_INF, t, (uint32_t)strlen(t));
     free(t);
     return r;
@@ -116,6 +118,7 @@ static int read_inf(t20_set *s)
         else if (!strcmp(k, "name")) { free(s->name); s->name = t20_strdup(v); }
         else if (!strcmp(k, "created")) s->created = strtoll(v, NULL, 10);
         else if (!strcmp(k, "segment_limit")) s->seg_limit = strtoull(v, NULL, 10);
+        else if (!strcmp(k, "compression")) s->compress = !strcmp(v, "fast");
         else if (!strcmp(k, "id") && strlen(v) == 16) {
             int i;
             for (i = 0; i < 8; i++) {
@@ -138,7 +141,8 @@ static int read_inf(t20_set *s)
 }
 
 /* ---- create, open, close ---------------------------------------------------- */
-t20_set *t20_set_create(const char *dir, const char *name, uint64_t seg_limit)
+t20_set *t20_set_create(const char *dir, const char *name, uint64_t seg_limit,
+                        int compress)
 {
     t20_set *s;
     seglist l;
@@ -160,6 +164,7 @@ t20_set *t20_set_create(const char *dir, const char *name, uint64_t seg_limit)
     s->name = t20_strdup(name);
     s->created = (int64_t)time(NULL);
     s->seg_limit = seg_limit ? seg_limit : T20_SEG_LIMIT_DEFAULT;
+    s->compress = compress;
     make_id(s->id);
     s->cat = t20_cat_new(s->id);
     if (write_inf(s) != T20_OK || t20_cat_save(s->cat, s->st) != T20_OK) {

@@ -24,6 +24,7 @@
 
 #include "../src/version.h"
 #include "../src/engine/backup.h"
+#include "../src/engine/duplicate.h"
 #include "../src/engine/format.h"
 #include "../src/engine/restore.h"
 #include "../src/engine/set.h"
@@ -38,7 +39,7 @@
 static void usage(FILE *f)
 {
     fprintf(f,
-        "usage: t20cli newset SET --name NAME [--segment-mb N]\n"
+        "usage: t20cli newset SET --name NAME [--segment-mb N] [--compress]\n"
         "       t20cli backup SET SOURCE... [--selector NAME] [--recycle] [--no-verify]\n"
         "       t20cli list SET [--files | --snapshot SOURCE]\n"
         "       t20cli snapshots SET\n"
@@ -49,8 +50,10 @@ static void usage(FILE *f)
         "       t20cli verify SET\n"
         "       t20cli update SET\n"
         "       t20cli rebuild SET\n"
+        "       t20cli duplicate SOURCE DEST [--selector NAME] [--mirror] [--no-verify]\n"
         "       t20cli selectors\n"
         "       t20cli --version | --help\n"
+        "Put --selectors FILE first to use custom selectors (SELECT.CNF).\n"
         "\n"
         "SET is the folder that holds a backup set, or an FTP directory:\n"
         "ftp://user:password@host[:port]/path (%%40 for an @ in the password).\n"
@@ -75,16 +78,17 @@ static int cmd_newset(int argc, char **argv)
     const char *dir = NULL, *name = NULL;
     unsigned long mb = 0;
     t20_set *s;
-    int i;
+    int i, compress = 0;
 
     for (i = 0; i < argc; i++) {
         if (!strcmp(argv[i], "--name") && i + 1 < argc) name = argv[++i];
+        else if (!strcmp(argv[i], "--compress")) compress = 1;
         else if (!strcmp(argv[i], "--segment-mb") && i + 1 < argc) mb = strtoul(argv[++i], NULL, 10);
         else if (argv[i][0] != '-' && !dir) dir = argv[i];
         else { usage(stderr); return EX_USAGE; }
     }
     if (!dir || !name) { usage(stderr); return EX_USAGE; }
-    s = t20_set_create(dir, name, (uint64_t)mb * 1024 * 1024);
+    s = t20_set_create(dir, name, (uint64_t)mb * 1024 * 1024, compress);
     if (!s) return EX_ERRORS;
     printf("Made the backup set \"%s\" in %s\n", s->name, t20_store_where(s->st));
     t20_set_close(s);
@@ -421,12 +425,59 @@ static int cmd_rebuild(int argc, char **argv)
     return k == T20_OK ? EX_OK : EX_ERRORS;
 }
 
+static int cmd_duplicate(int argc, char **argv)
+{
+    t20_duplicate_opts o;
+    t20_duplicate_result r;
+    int i, k;
+
+    memset(&o, 0, sizeof o);
+    o.sel = t20_selector_find("all");
+    o.verify = 1;
+    for (i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--selector") && i + 1 < argc) {
+            o.sel = t20_selector_find(argv[++i]);
+            if (!o.sel) {
+                fprintf(stderr, "no selector called %s (see t20cli selectors)\n", argv[i]);
+                return EX_USAGE;
+            }
+        } else if (!strcmp(argv[i], "--mirror")) o.remove_extra = 1;
+        else if (!strcmp(argv[i], "--no-verify")) o.verify = 0;
+        else if (argv[i][0] == '-' && argv[i][1]) { usage(stderr); return EX_USAGE; }
+        else if (!o.source) o.source = argv[i];
+        else if (!o.dest) o.dest = argv[i];
+        else { usage(stderr); return EX_USAGE; }
+    }
+    if (!o.source || !o.dest) { usage(stderr); return EX_USAGE; }
+    k = t20_duplicate(&o, &r);
+    printf("Duplicated %lu files: %lu copied (%llu bytes), %lu already the same, "
+           "%lu folders made, %lu removed, %lu problems\n",
+           r.files_chosen, r.files_copied, (unsigned long long)r.bytes_copied, r.files_same,
+           r.folders_made, r.removed, r.errors);
+    return k == T20_OK ? EX_OK : k == T20_STOPPED ? EX_STOPPED : EX_ERRORS;
+}
+
 static int cmd_selectors(void)
 {
     const t20_selector *sel;
     int i;
-    for (i = 0; (sel = t20_selector_builtin(i)) != NULL; i++)
-        printf("%-10s %s\n", sel->name, sel->title);
+    const t20_rule *r;
+    char text[400];
+    for (i = 0; (sel = t20_selector_builtin(i)) != NULL; i++) {
+        if (!t20_selector_custom(sel)) {
+            printf("%-10s %s\n", sel->name, sel->title);
+            continue;
+        }
+        printf("custom     %s\n", sel->title);
+        for (r = sel->inc; r->pat; r++) {
+            t20_rule_text(r, text, sizeof text);
+            printf("  include  %s\n", text);
+        }
+        for (r = sel->exc; r->pat; r++) {
+            t20_rule_text(r, text, sizeof text);
+            printf("  exclude  %s\n", text);
+        }
+    }
     return EX_OK;
 }
 
@@ -441,6 +492,13 @@ int main(int argc, char **argv)
         usage(stdout);
         return EX_OK;
     }
+    /* t20cli --selectors FILE ...: custom selectors (SELECT.CNF) */
+    if (argc >= 3 && !strcmp(argv[1], "--selectors")) {
+        t20_selectors_load(argv[2]);         /* lines it can't read are reported */
+        argv[2] = argv[0];
+        argc -= 2;
+        argv += 2;
+    }
     if (argc >= 2) {
         const char *c = argv[1];
         if (!strcmp(c, "newset")) return cmd_newset(argc - 2, argv + 2);
@@ -453,6 +511,7 @@ int main(int argc, char **argv)
         if (!strcmp(c, "find")) return cmd_find(argc - 2, argv + 2);
         if (!strcmp(c, "get")) return cmd_get(argc - 2, argv + 2);
         if (!strcmp(c, "rebuild")) return cmd_rebuild(argc - 2, argv + 2);
+        if (!strcmp(c, "duplicate")) return cmd_duplicate(argc - 2, argv + 2);
         if (!strcmp(c, "selectors") && argc == 2) return cmd_selectors();
     }
     usage(stderr);

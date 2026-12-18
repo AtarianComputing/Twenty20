@@ -18,11 +18,13 @@ typedef struct {
     uint8_t id[8];
     int64_t created;
     uint64_t seg_limit;      /* a new segment is started past this size */
+    int compress;            /* Fast compression for new backups */
     t20_catalog *cat;
 } t20_set;
 
 /* make a new set in dir (made if missing; it must not hold a set) */
-t20_set *t20_set_create(const char *dir, const char *name, uint64_t seg_limit);
+t20_set *t20_set_create(const char *dir, const char *name, uint64_t seg_limit,
+                        int compress);
 /* open a set and its catalog */
 t20_set *t20_set_open(const char *dir);
 /* open a set whose catalog is missing or damaged, with an empty catalog

@@ -178,7 +178,7 @@ static void scan_dir(scanner *s, const char *dir, const char *rel,
                 }
             }
         } else if (m.type == T20_T_FILE || m.type == T20_T_SYMLINK) {
-            if (t20_sel_file(s->sel, relp)) {
+            if (t20_sel_file(s->sel, relp, &m)) {
                 add_entry(s->out, parent, names[i], &m);
                 s->out->files++;
                 s->out->bytes += m.size;

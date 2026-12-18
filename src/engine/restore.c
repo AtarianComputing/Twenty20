@@ -20,9 +20,11 @@
 #endif
 
 #include "format.h"
+#include "fs.h"
 #include "restore.h"
 #include "scan.h"
 #include "segread.h"
+#include "compress.h"
 #include "store.h"
 
 #define CHUNK 65536u
@@ -49,73 +51,6 @@ static int tick(job *j)
 static int exists(const char *path, t20_meta *m)
 {
     return t20_lstat(path, m) == T20_OK;
-}
-
-static int same(const t20_meta *have, const t20_meta *want)
-{
-    if (have->type != want->type) return 0;
-    if (want->type == T20_T_DIR) return 1;
-    if (want->type == T20_T_SYMLINK) return have->size == want->size;
-    return have->size == want->size && have->mtime == want->mtime;
-}
-
-static void make_writable(const char *path)
-{
-    struct stat st;
-    if (lstat(path, &st) == 0 && !S_ISLNK(st.st_mode))
-        chmod(path, (st.st_mode & 07777) | 0200);
-#ifdef __MINT__
-    Fattrib(path, 1, 0);
-#endif
-}
-
-static int remove_file(const char *path)
-{
-    if (remove(path) == 0) return T20_OK;
-    make_writable(path);
-    return remove(path) == 0 ? T20_OK : T20_ERR;
-}
-
-static void set_meta(const char *path, const t20_meta *m)
-{
-    struct utimbuf u;
-
-    if (m->type == T20_T_SYMLINK) return;
-    if (m->mode) chmod(path, m->mode & 07777);
-    if (geteuid() == 0 && chown(path, m->uid, m->gid) != 0) {
-        /* not every file system has owners: fine */
-    }
-    u.actime = (time_t)(m->atime ? m->atime : m->mtime);
-    u.modtime = (time_t)m->mtime;
-    utime(path, &u);
-#ifdef __MINT__
-    if (m->attr & 0x07)                /* read-only, hidden, system */
-        Fattrib(path, 1, m->attr & 0x27);
-#endif
-}
-
-static int mkdir_p(const char *path)
-{
-    char *p = t20_strdup(path), *q;
-    int r = T20_OK;
-    struct stat st;
-
-    for (q = p + 1; ; q++) {
-        if (*q == '/' || *q == 0) {
-            char c = *q;
-            *q = 0;
-            if (!(q - p == 2 && p[1] == ':') &&       /* not "C:" */
-                stat(p, &st) != 0 && mkdir(p, 0777) != 0 && errno != EEXIST) {
-                t20_log(T20_ERROR, "%s: %s", p, strerror(errno));
-                r = T20_ERR;
-                break;
-            }
-            *q = c;
-            if (!c) break;
-        }
-    }
-    free(p);
-    return r;
 }
 
 /* a free name in dir like name: NAME~1.TXT, staying 8.3 when name is */
@@ -171,7 +106,7 @@ static int fetch(job *j, uint32_t seg, uint64_t rec_off, const char *tmp, char *
 {
     char *name = t20_seg_name(seg);
     t20_in *in = t20_store_open(j->s->st, name, rec_off);
-    uint8_t fixed[T20_REC_FIXED], crcb[4], *meta = NULL;
+    uint8_t fixed[T20_REC_FIXED], crcb[4], *meta = NULL, *packed = NULL;
     uint32_t meta_len, crc;
     uint64_t left;
     FILE *out = NULL;
@@ -206,6 +141,39 @@ static int fetch(job *j, uint32_t seg, uint64_t rec_off, const char *tmp, char *
             t20_log(T20_ERROR, "%s: %s", tmp, strerror(errno));
             r = -2;
             goto done;
+        }
+        if (fixed[5] & T20_RF_COMPRESSED) packed = t20_alloc(t20_lz_bound(T20_LZ_BLOCK));
+        while (packed && left) {           /* blocks: a head, then the block */
+            uint8_t head[4];
+            uint32_t h, plen;
+            long k;
+            if (left < 4 || read_n(in, head, 4) != T20_OK) goto bad;
+            crc = t20_crc32(crc, head, 4);
+            left -= 4;
+            h = t20_get32(head);
+            plen = h & ~T20_LZ_RAW;
+            if (plen > left || plen > t20_lz_bound(T20_LZ_BLOCK) ||
+                ((h & T20_LZ_RAW) && plen > T20_LZ_BLOCK) ||
+                read_n(in, packed, plen) != T20_OK)
+                goto bad;
+            crc = t20_crc32(crc, packed, plen);
+            left -= plen;
+            if (h & T20_LZ_RAW) {
+                memcpy(j->chunk, packed, plen);
+                k = (long)plen;
+            } else if ((k = t20_lz_unpack(packed, plen, j->chunk, CHUNK)) < 0) {
+                goto bad;
+            }
+            if (fwrite(j->chunk, 1, (size_t)k, out) != (size_t)k) {
+                t20_log(T20_ERROR, "%s: %s", tmp, strerror(errno));
+                r = -2;
+                goto done;
+            }
+            j->pr.bytes_done += (uint64_t)k;
+            if (tick(j)) {
+                r = T20_STOPPED;
+                goto done;
+            }
         }
         while (left) {
             uint32_t want = left > CHUNK ? CHUNK : (uint32_t)left;
@@ -242,6 +210,7 @@ done:
     if (r != T20_OK && !link) remove(tmp);
     t20_in_close(in);
     free(meta);
+    free(packed);
     free(name);
     return r;
 }
@@ -265,7 +234,7 @@ static int place(job *j, const t20_meta *m, uint32_t seg, uint64_t rec_off,
 
     if (m->type == T20_T_SYMLINK) {
         if ((r = fetch(j, seg, rec_off, NULL, link)) != T20_OK) return r;
-        if (exists(path, &have) && remove_file(path) != T20_OK) {
+        if (exists(path, &have) && t20_fs_remove(path) != T20_OK) {
             t20_log(T20_ERROR, "%s: can't replace it: %s", path, strerror(errno));
             return T20_ERR;
         }
@@ -284,7 +253,7 @@ static int place(job *j, const t20_meta *m, uint32_t seg, uint64_t rec_off,
     remove(tmp);
     r = fetch(j, seg, rec_off, tmp, NULL);
     if (r == T20_OK) {
-        if (exists(path, &have) && remove_file(path) != T20_OK) {
+        if (exists(path, &have) && t20_fs_remove(path) != T20_OK) {
             t20_log(T20_ERROR, "%s: can't replace it: %s", path, strerror(errno));
             remove(tmp);
             r = T20_ERR;
@@ -293,7 +262,7 @@ static int place(job *j, const t20_meta *m, uint32_t seg, uint64_t rec_off,
             remove(tmp);
             r = T20_ERR;
         } else {
-            set_meta(path, m);
+            t20_fs_set_meta(path, m);
             j->r->files_restored++;
             j->r->bytes_restored += m->size;
         }
@@ -402,7 +371,7 @@ static void remove_extra(job *j, const t20_snapshot *sn, const char *dest)
             path = t20_path_join(dest, key.path);
             if (is_dir) {
                 if (rmdir(path) == 0) j->r->removed++;   /* not empty: the set */
-            } else if (remove_file(path) == T20_OK) {
+            } else if (t20_fs_remove(path) == T20_OK) {
                 j->r->removed++;
             } else {
                 t20_log(T20_ERROR, "%s: can't remove it: %s", path, strerror(errno));
@@ -438,7 +407,7 @@ int t20_restore_snapshot(t20_set *s, const t20_snapshot *sn, const char *dest_in
         free(dest);
         return T20_ERR;
     }
-    if (mkdir_p(dest) != T20_OK) {
+    if (t20_fs_mkdir_p(dest) != T20_OK) {
         free(dest);
         return T20_ERR;
     }
@@ -477,7 +446,7 @@ int t20_restore_snapshot(t20_set *s, const t20_snapshot *sn, const char *dest_in
 
         if (e->m.type == T20_T_DIR) {
             if (exists(path, &have) && have.type != T20_T_DIR) {
-                if (o->method == T20_RM_VOLUME && remove_file(path) == T20_OK) {
+                if (o->method == T20_RM_VOLUME && t20_fs_remove(path) == T20_OK) {
                     res->removed++;
                 } else if (o->method == T20_RM_RETRIEVE) {
                     free(path);
@@ -508,7 +477,7 @@ int t20_restore_snapshot(t20_set *s, const t20_snapshot *sn, const char *dest_in
         }
 
         if (exists(path, &have)) {
-            if (same(&have, &e->m)) {
+            if (t20_fs_same(&have, &e->m)) {
                 res->files_same++;
                 j.pr.files_done++;
                 j.pr.bytes_total -= e->m.size;
@@ -537,7 +506,7 @@ int t20_restore_snapshot(t20_set *s, const t20_snapshot *sn, const char *dest_in
     }
     /* folders' dates last: restoring into them changed them */
     for (i = sn->count; i-- > 0;) {
-        if (dpath[i] && ch[i] == 1 && r != T20_STOPPED) set_meta(dpath[i], &sn->e[i].m);
+        if (dpath[i] && ch[i] == 1 && r != T20_STOPPED) t20_fs_set_meta(dpath[i], &sn->e[i].m);
         free(dpath[i]);
     }
     free(dpath);
@@ -565,7 +534,7 @@ int t20_restore_files(t20_set *s, const size_t *idx, size_t n, const char *dest_
     j.s = s;
     j.o = o;
     j.r = res;
-    if (mkdir_p(dest) != T20_OK) {
+    if (t20_fs_mkdir_p(dest) != T20_OK) {
         free(dest);
         return T20_ERR;
     }
@@ -593,14 +562,14 @@ int t20_restore_files(t20_set *s, const size_t *idx, size_t n, const char *dest_
             path = t20_path_join(dest, t20_basename(f->path));
         }
         dir = dir_of(path);
-        if (mkdir_p(dir) != T20_OK) {
+        if (t20_fs_mkdir_p(dir) != T20_OK) {
             res->errors++;
             free(dir);
             free(path);
             continue;
         }
         if (exists(path, &have)) {
-            if (same(&have, &f->m)) {
+            if (t20_fs_same(&have, &f->m)) {
                 res->files_same++;
                 free(dir);
                 free(path);

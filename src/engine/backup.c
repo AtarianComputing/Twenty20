@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "backup.h"
+#include "compress.h"
 #include "format.h"
 #include "scan.h"
 #include "segread.h"
@@ -129,6 +130,35 @@ static int rec_write(job *j, uint8_t type, const t20_buf *meta, const void *data
 }
 
 /* ---- one file --------------------------------------------------------------- */
+/* Read the whole file into memory for packing; NULL when memory is short
+ * (then it is stored as it is, read as it goes). A file that shrank is
+ * padded and flagged. */
+static uint8_t *read_whole(job *j, FILE *in, const char *path, uint64_t size,
+                           uint8_t *flags, int *stopped)
+{
+    uint8_t *buf = malloc((size_t)size);
+    size_t at = 0;
+    if (!buf) return NULL;
+    while (at < size) {
+        size_t want = size - at > CHUNK ? CHUNK : (size_t)(size - at);
+        size_t got = fread(buf + at, 1, want, in);
+        if (got < want) {
+            memset(buf + at + got, 0, want - got);
+            if (!(*flags & T20_RF_INCOMPLETE)) {
+                t20_log(T20_WARN, "%s changed while it was backed up: stored incomplete", path);
+                *flags |= T20_RF_INCOMPLETE;
+            }
+        }
+        at += want;
+        j->pr.bytes_done += want;
+        if (tick(j)) {
+            *stopped = 1;
+            break;
+        }
+    }
+    return buf;
+}
+
 /* Store the file at path. Returns T20_OK and fills f; T20_ERR when the file
  * can't be read (logged; the set is fine); T20_STOPPED; or -10 when the set
  * can't be written (fatal). */
@@ -144,7 +174,9 @@ static int store_file(job *j, const char *path, const char *origin,
     FILE *in = NULL;
     char target[1024];
     long tlen = 0;
-    int r = T20_OK;
+    int r = T20_OK, stopped = 0;
+    uint8_t *whole = NULL;
+    uint64_t stored = m->size;
 
     /* open it first: if that fails nothing is written */
     if (m->type == T20_T_SYMLINK) {
@@ -171,6 +203,36 @@ static int store_file(job *j, const char *path, const char *origin,
         crc = t20_crc32(0, target, (size_t)tlen);
         left = 0;
         j->pr.bytes_done += (uint64_t)tlen;
+    } else if (j->s->compress && m->size > 64 && m->size <= T20_COMPRESS_MAX &&
+               t20_compressible(path) &&
+               (whole = read_whole(j, in, path, m->size, &flags, &stopped)) != NULL) {
+        /* packed in memory, so the record's length is known first */
+        uint8_t *packed = NULL;
+        size_t plen = stopped ? 0 : t20_pack_blocks(whole, (size_t)m->size, &packed);
+        const uint8_t *data = plen ? packed : whole;
+        uint64_t dlen = plen ? plen : m->size;
+        if (fgetc(in) != EOF)
+            t20_log(T20_WARN, "%s grew while it was backed up: stored as it was", path);
+        fclose(in);
+        if (stopped) {
+            free(whole);
+            t20_buf_free(&meta);
+            return T20_STOPPED;
+        }
+        if (plen) flags |= T20_RF_COMPRESSED;
+        crc = t20_crc32(0, data, (size_t)dlen);
+        if (rec_head(j, T20_REC_FILE, flags, &meta, dlen, &rec_off, &data_off) != T20_OK ||
+            t20_out_write(j->out, data, (uint32_t)dlen) != T20_OK ||
+            rec_tail(j, crc) != T20_OK) {
+            free(whole);
+            free(packed);
+            t20_buf_free(&meta);
+            return SET_FAILED;
+        }
+        free(whole);
+        free(packed);
+        stored = dlen;
+        left = 0;
     } else {
         if (rec_head(j, T20_REC_FILE, 0, &meta, m->size, &rec_off, &data_off) != T20_OK) {
             fclose(in);
@@ -227,7 +289,7 @@ static int store_file(job *j, const char *path, const char *origin,
     f->seg = j->seg;
     f->rec_off = rec_off;
     f->data_off = data_off;
-    f->stored = m->type == T20_T_SYMLINK ? (uint64_t)tlen : m->size;
+    f->stored = m->type == T20_T_SYMLINK ? (uint64_t)tlen : stored;
     if (flags & T20_RF_INCOMPLETE) j->r->errors++;
     return T20_OK;
 }
