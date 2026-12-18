@@ -1,6 +1,6 @@
 # Twenty20
 
-*Backups with 20/20 hindsight.*
+*Because hindsight is 20/20.*
 
 Twenty20 is a backup program for FreeMiNT and MagiC. Every backup goes into a
 **backup set** that keeps every version of your files, so you can look back
