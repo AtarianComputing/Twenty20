@@ -35,6 +35,7 @@
 #include "engine/select.h"
 #include "engine/set.h"
 #include "engine/store.h"
+#include "engine/duplicate.h"
 #include "ui/ui.h"
 
 #define MAXSETS  16
@@ -57,6 +58,10 @@ static struct {
     short nsrc;
     int selector, recycle, verify;
     long log_kb;
+    int compress;                       /* new sets: Fast compression */
+    /* the last Duplicate */
+    char dup_src[PATHLEN], dup_dst[PATHLEN];
+    int dup_sel, dup_mirror, dup_verify;
 } cfg;
 
 static char cfg_dir[PATHLEN];           /* where the program is, ends in '\' */
@@ -86,6 +91,7 @@ static void cfg_defaults(void)
     copy(cfg.font_small, "JINN08.FNT", sizeof cfg.font_small);
     cfg.verify = 1;
     cfg.log_kb = 1024;
+    cfg.dup_verify = 1;
 }
 
 static void cfg_load(void)
@@ -115,8 +121,23 @@ static void cfg_load(void)
         } else if (!strcmp(k, "last_recycle")) cfg.recycle = atoi(v) != 0;
         else if (!strcmp(k, "last_verify")) cfg.verify = atoi(v) != 0;
         else if (!strcmp(k, "log_limit")) cfg.log_kb = atol(v);
+        else if (!strcmp(k, "compress")) cfg.compress = atoi(v) != 0;
+        else if (!strcmp(k, "dup_source")) copy(cfg.dup_src, v, PATHLEN);
+        else if (!strcmp(k, "dup_dest")) copy(cfg.dup_dst, v, PATHLEN);
+        else if (!strcmp(k, "dup_selector")) {
+            int i;
+            for (i = 0; (sel = t20_selector_builtin(i)) != NULL; i++)
+                if (!strcmp(sel->name, v)) cfg.dup_sel = i;
+        } else if (!strcmp(k, "dup_mirror")) cfg.dup_mirror = atoi(v) != 0;
+        else if (!strcmp(k, "dup_verify")) cfg.dup_verify = atoi(v) != 0;
     }
     fclose(f);
+}
+
+static const char *sel_name(int i)
+{
+    const t20_selector *s = t20_selector_builtin(i);
+    return s ? s->name : "all";
 }
 
 static void cfg_save(void)
@@ -130,14 +151,19 @@ static void cfg_save(void)
     fprintf(f, "# look: gomint (Platinum, as GoMiNT) or atari (the look of your AES)\n");
     fprintf(f, "look = %s\n", cfg.look == LOOK_ATARI ? "atari" : "gomint");
     fprintf(f, "font = %s\nfont_small = %s\n", cfg.font, cfg.font_small);
-    fprintf(f, "log_limit = %ld\n\n# backup sets\n", cfg.log_kb);
+    fprintf(f, "log_limit = %ld\n", cfg.log_kb);
+    fprintf(f, "# new backup sets: compress the files (1) or not (0)\ncompress = %d\n", cfg.compress);
+    fprintf(f, "\n# backup sets\n");
     for (i = 0; i < cfg.nsets; i++) fprintf(f, "set = %s\n", cfg.sets[i]);
     fprintf(f, "\n# Subvolumes: folders backed up as if they were drives\n");
     for (i = 0; i < cfg.nsubvol; i++) fprintf(f, "subvolume = %s\n", cfg.subvol[i]);
     fprintf(f, "\n# the last backup\nlast_set = %s\n", cfg.set);
     for (i = 0; i < cfg.nsrc; i++) fprintf(f, "last_source = %s\n", cfg.src[i]);
-    fprintf(f, "last_selector = %s\n", t20_selector_builtin(cfg.selector)->name);
+    fprintf(f, "last_selector = %s\n", sel_name(cfg.selector));
     fprintf(f, "last_recycle = %d\nlast_verify = %d\n", cfg.recycle, cfg.verify);
+    fprintf(f, "\n# the last Duplicate\ndup_source = %s\ndup_dest = %s\n", cfg.dup_src, cfg.dup_dst);
+    fprintf(f, "dup_selector = %s\ndup_mirror = %d\ndup_verify = %d\n", sel_name(cfg.dup_sel),
+            cfg.dup_mirror, cfg.dup_verify);
     if (fclose(f) != 0) { remove(tmp); return; }
     remove(cfg_file);
     rename(tmp, cfg_file);
@@ -536,11 +562,12 @@ static void show_where(const char *loc, char *out, size_t n)
 
 /* ---- New Set, and Add Existing ---------------------------------------------------- */
 enum { N_NAME = 1, N_FOLDER, N_CHOOSE, N_CANCEL, N_MAKE, N_LOCAL, N_FTP, N_HOST, N_USER,
-       N_PASS, N_DIR };
+       N_PASS, N_DIR, N_COMPRESS };
 static char ns_name[40], ns_folder[PATHLEN], ns_loc[PATHLEN + 140];
 static char ns_host[64], ns_user[40], ns_pass[40], ns_dir[PATHLEN];
 static int ns_kind;                   /* 0: a folder, 1: an FTP server */
 static int ns_existing;               /* adding a set that is already there */
+static int ns_compress;               /* Fast compression */
 
 static short ns_row(ui_win *w, short y, short id, const char *label, char *buf, short len,
                     const char *tag, short wd)
@@ -586,6 +613,11 @@ static void ns_build(ui_win *w)
                    "Server: a name or address, :port if not 21. The password is kept in "
                    "TWENTY20.CNF as it is typed.");
         c->flags = CF_SMALL | CF_GREY;
+    }
+    if (!ns_existing) {
+        c = ui_add(w, CT_CHECK, N_COMPRESS, 12 + lw, w->wh - bh - 12 - hchar - 12, 260, hchar,
+                   "Compress the files");
+        c->val = &ns_compress; c->tag = "compress";
     }
     c = ui_add(w, CT_BUTTON, N_CANCEL, W - 2 * 92 - 20, w->wh - bh - 12, 92, bh, "Cancel");
     c->flags = CF_CANCEL; c->tag = "cancel";
@@ -652,7 +684,7 @@ static int ns_action(ui_win *w, short id, short how)
         if (!ns_location()) return 0;
         last_err[0] = 0;
         graf_mouse(BUSY_BEE, NULL);
-        s = ns_existing ? t20_set_open_nocatalog(ns_loc) : t20_set_create(ns_loc, ns_name, 0);
+        s = ns_existing ? t20_set_open_nocatalog(ns_loc) : t20_set_create(ns_loc, ns_name, 0, ns_compress);
         graf_mouse(ARROW, NULL);
         if (!s) {
             err_alert(ns_existing ? "There is no backup set there."
@@ -677,13 +709,14 @@ static int new_set(int existing, char *made, size_t n)
     static ui_win w;
     short lines = 3 * (ui_line_h(1) + 1);
     ns_existing = existing;
+    ns_compress = cfg.compress;
     ns_name[0] = 0;
     memset(&w, 0, sizeof w);
     w.h = -1;
     copy(w.title, existing ? " Add a Backup Set " : " New Backup Set ", sizeof w.title);
     w.ww = 460;
     /* tall enough for the FTP fields */
-    w.wh = 12 + (existing ? 0 : hchar + 14) + hchar + 12 + 4 * (hchar + 14) + lines + 14 +
+    w.wh = 12 + (existing ? 0 : 2 * hchar + 26) + hchar + 12 + 4 * (hchar + 14) + lines + 14 +
            ui_button_h() + 12;
     w.build = ns_build;
     w.action = ns_action;
@@ -975,8 +1008,18 @@ enum { B_SOURCES = 1, B_SRCBTN, B_DEST, B_DESTPATH, B_DESTBTN, B_SELECT, B_NORMA
        B_RECYCLE, B_VERIFY, B_CANCEL, B_GO };
 static ui_list b_list;
 static char b_setname[64], b_destshow[PATHLEN];
-static const char *sel_items[8];
+#define MAXSELITEMS 32
+static const char *sel_items[MAXSELITEMS];
 static short nsel_items;
+
+static void sel_items_read(void)
+{
+    const t20_selector *sel;
+    for (nsel_items = 0; nsel_items < MAXSELITEMS &&
+                         (sel = t20_selector_builtin(nsel_items)) != NULL; nsel_items++)
+        sel_items[nsel_items] = sel->title;
+}
+
 
 static void b_cell(ui_win *w, short row, short col, char *b, size_t n)
 {
@@ -1129,10 +1172,8 @@ static void do_backup(void)
 static void backup_window(void)
 {
     static ui_win w;
-    const t20_selector *sel;
-    for (nsel_items = 0; nsel_items < 8 && (sel = t20_selector_builtin(nsel_items)) != NULL;
-         nsel_items++)
-        sel_items[nsel_items] = sel->title;
+    sel_items_read();
+    if (cfg.selector >= nsel_items) cfg.selector = 0;
     if (cfg.set[0]) set_name_of(cfg.set, b_setname, sizeof b_setname);
     memset(&w, 0, sizeof w);
     w.h = -1;
@@ -2159,19 +2200,847 @@ static void restore_flow(void)
 }
 
 /* ======================================================================
+ * Selectors: the editor, and a rule
+ * ====================================================================== */
+static char sel_file[PATHLEN + 16];   /* SELECT.CNF */
+
+enum { HOW_IS, HOW_CONTAINS, HOW_STARTS, HOW_ENDS, HOW_MATCHES };
+static const char *const how_words[] = { "is", "contains", "starts with", "ends with",
+                                         "matches" };
+
+static int has_wild(const char *s, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++) if (s[i] == '*' || s[i] == '?') return 1;
+    return 0;
+}
+
+/* a pattern in words: how, and the text */
+static int pat_how(const char *pat, char *text, size_t n)
+{
+    size_t len = strlen(pat);
+    if (len > 2 && pat[0] == '*' && pat[len - 1] == '*' && !has_wild(pat + 1, len - 2)) {
+        snprintf(text, n, "%.*s", (int)(len - 2), pat + 1);
+        return HOW_CONTAINS;
+    }
+    if (len > 1 && pat[0] == '*' && !has_wild(pat + 1, len - 1)) {
+        copy(text, pat + 1, n);
+        return HOW_ENDS;
+    }
+    if (len > 1 && pat[len - 1] == '*' && !has_wild(pat, len - 1)) {
+        snprintf(text, n, "%.*s", (int)(len - 1), pat);
+        return HOW_STARTS;
+    }
+    copy(text, pat, n);
+    return has_wild(pat, len) ? HOW_MATCHES : HOW_IS;
+}
+
+static void how_pat(int how, const char *text, char *pat, size_t n)
+{
+    switch (how) {
+    case HOW_CONTAINS: snprintf(pat, n, "*%s*", text); break;
+    case HOW_STARTS:   snprintf(pat, n, "%s*", text); break;
+    case HOW_ENDS:     snprintf(pat, n, "*%s", text); break;
+    default:           copy(pat, text, n); break;
+    }
+}
+
+static void rule_words(const t20_rule *r, char *b, size_t n)
+{
+    char text[80], sz[24];
+    int how = pat_how(r->pat, text, sizeof text);
+    size_t k = (size_t)snprintf(b, n, "%s name %s \"%s\"%s",
+                                r->what == T20_R_FOLDER ? "Folder" : "File", how_words[how],
+                                text, r->top_only ? ", at the top" : "");
+    if (k < n && r->larger) {
+        fmt_size(sz, sizeof sz, r->larger);
+        k += (size_t)snprintf(b + k, n - k, ", larger than %s", sz);
+    }
+    if (k < n && r->smaller) {
+        fmt_size(sz, sizeof sz, r->smaller);
+        k += (size_t)snprintf(b + k, n - k, ", smaller than %s", sz);
+    }
+    if (k < n && r->newer)
+        k += (size_t)snprintf(b + k, n - k, ", changed in the last %u days", r->newer);
+    if (k < n && r->older)
+        snprintf(b + k, n - k, ", not changed for %u days", r->older);
+}
+
+/* ---- a rule ------------------------------------------------------------------------- */
+enum { RD_WHAT = 1, RD_HOW, RD_TEXT, RD_TOP, RD_SIZE, RD_KB, RD_DATE, RD_DAYS, RD_CANCEL,
+       RD_OK };
+static int rd_what, rd_how, rd_top, rd_size, rd_date;
+static char rd_text[64], rd_kb[12], rd_days[8];
+static const char *const rd_whats[] = { "File name", "Folder name" };
+static const char *const rd_sizes[] = { "Any size", "Larger than", "Smaller than" };
+static const char *const rd_dates[] = { "Any date", "Changed in the last", "Not changed for" };
+
+static void rd_build(ui_win *w)
+{
+    short W = w->ww, bh = ui_button_h(), y = 12;
+    short pw = ui_text_w("Changed in the last", 0) + 40, x2 = 12 + pw + 10, ph = hchar + 6;
+    ui_ctl *c;
+
+    c = ui_add(w, CT_POPUP, RD_WHAT, 12, y, pw, ph, NULL);
+    c->items = rd_whats; c->nitems = 2; c->val = &rd_what; c->tag = "what";
+    c = ui_add(w, CT_POPUP, RD_HOW, x2, y, ui_text_w("starts with", 0) + 40, ph, NULL);
+    c->items = how_words; c->nitems = 5; c->val = &rd_how; c->tag = "how";
+    y += ph + 8;
+    c = ui_add(w, CT_FIELD, RD_TEXT, 12, y, W - 24, ph, NULL);
+    c->buf = rd_text; c->len = sizeof rd_text; c->cur = (short)strlen(rd_text);
+    c->tag = "pattern";
+    y += ph + 4;
+    c = ui_add(w, CT_LABEL, 0, 12, y, W - 24, ui_line_h(1),
+               rd_how == HOW_MATCHES ? "* stands for any letters, ? for one letter."
+               : rd_what ? "A folder the file is in, at any depth."
+                         : "Upper and lower case are the same.");
+    c->flags = CF_SMALL | CF_GREY;
+    y += ui_line_h(1) + 8;
+    c = ui_add(w, CT_CHECK, RD_TOP, 12, y, W - 24, hchar, "Only at the top of the source");
+    c->val = &rd_top; c->tag = "top";
+    y += hchar + 14;
+    c = ui_add(w, CT_POPUP, RD_SIZE, 12, y, pw, ph, NULL);
+    c->items = rd_sizes; c->nitems = 3; c->val = &rd_size; c->tag = "size";
+    if (rd_size) {
+        c = ui_add(w, CT_FIELD, RD_KB, x2, y, 90, ph, NULL);
+        c->buf = rd_kb; c->len = sizeof rd_kb; c->cur = (short)strlen(rd_kb); c->tag = "kb";
+        ui_add(w, CT_LABEL, 0, x2 + 98, y + 3, 40, hchar, "KB");
+    }
+    y += ph + 10;
+    c = ui_add(w, CT_POPUP, RD_DATE, 12, y, pw, ph, NULL);
+    c->items = rd_dates; c->nitems = 3; c->val = &rd_date; c->tag = "date";
+    if (rd_date) {
+        c = ui_add(w, CT_FIELD, RD_DAYS, x2, y, 70, ph, NULL);
+        c->buf = rd_days; c->len = sizeof rd_days; c->cur = (short)strlen(rd_days);
+        c->tag = "days";
+        ui_add(w, CT_LABEL, 0, x2 + 78, y + 3, 60, hchar, "days");
+    }
+    c = ui_add(w, CT_BUTTON, RD_CANCEL, W - 2 * 92 - 20, w->wh - bh - 12, 92, bh, "Cancel");
+    c->flags = CF_CANCEL; c->tag = "cancel";
+    c = ui_add(w, CT_BUTTON, RD_OK, W - 92 - 12, w->wh - bh - 12, 92, bh, "OK");
+    c->flags = CF_DEFAULT; c->tag = "ok";
+}
+
+static int rd_action(ui_win *w, short id, short how)
+{
+    (void)how;
+    switch (id) {
+    case RD_WHAT: case RD_HOW: case RD_SIZE: case RD_DATE:
+        ui_rebuild(w);
+        return 0;
+    case RD_OK:
+        if (!*trim(rd_text)) {
+            alert(1, "Type the name, or a part of it.", " OK ");
+            return 0;
+        }
+        if (strchr(rd_text, '"')) {
+            alert(1, "A name can't have \" in it.", " OK ");
+            return 0;
+        }
+        if (rd_size && atol(rd_kb) <= 0) {
+            alert(1, "Type the size in KB.", " OK ");
+            return 0;
+        }
+        if (rd_date && (atol(rd_days) <= 0 || atol(rd_days) > 60000)) {
+            alert(1, "Type a number of days.", " OK ");
+            return 0;
+        }
+        return 1;
+    case RD_CANCEL:
+    case UI_CLOSE:
+        return 1;
+    }
+    return 0;
+}
+
+/* edit r (fresh: a new rule); 1 when it was changed */
+static int rule_edit(t20_rule *r, int fresh, int exclude)
+{
+    static ui_win w;
+    char pat[80];
+    if (fresh) {
+        rd_what = 0;
+        rd_how = HOW_ENDS;
+        rd_text[0] = 0;
+        rd_top = rd_size = rd_date = 0;
+        copy(rd_kb, "100", sizeof rd_kb);
+        copy(rd_days, "30", sizeof rd_days);
+    } else {
+        uint64_t v = r->larger ? r->larger : r->smaller;
+        rd_what = r->what == T20_R_FOLDER;
+        rd_how = pat_how(r->pat, rd_text, sizeof rd_text);
+        rd_top = r->top_only;
+        rd_size = r->larger ? 1 : r->smaller ? 2 : 0;
+        snprintf(rd_kb, sizeof rd_kb, "%lu", rd_size ? (unsigned long)((v + 1023) / 1024) : 100UL);
+        rd_date = r->newer ? 1 : r->older ? 2 : 0;
+        snprintf(rd_days, sizeof rd_days, "%u", r->newer ? r->newer : r->older ? r->older : 30);
+    }
+    memset(&w, 0, sizeof w);
+    w.h = -1;
+    copy(w.title, exclude ? " Exclude Rule " : " Include Rule ", sizeof w.title);
+    w.ww = 440;
+    w.wh = 12 + 2 * (hchar + 14) + ui_line_h(1) + 8 + hchar + 14 + 2 * (hchar + 16) + 8 +
+           ui_button_h() + 12;
+    w.build = rd_build;
+    w.action = rd_action;
+    if (ui_modal(&w) != RD_OK) return 0;
+    how_pat(rd_how, trim(rd_text), pat, sizeof pat);
+    if (!fresh) free((char *)r->pat);
+    memset(r, 0, sizeof *r);
+    r->pat = t20_strdup(pat);
+    r->what = rd_what ? T20_R_FOLDER : T20_R_FILE;
+    r->top_only = (unsigned char)rd_top;
+    if (rd_size == 1) r->larger = (uint64_t)atol(rd_kb) * 1024;
+    if (rd_size == 2) r->smaller = (uint64_t)atol(rd_kb) * 1024;
+    if (rd_date == 1) r->newer = (unsigned short)atol(rd_days);
+    if (rd_date == 2) r->older = (unsigned short)atol(rd_days);
+    return 1;
+}
+
+/* ---- the selector editor ------------------------------------------------------------- */
+#define MAXRULES 24
+enum { SE_NAME = 1, SE_LIST0, SE_ADD0, SE_CHANGE0, SE_REMOVE0, SE_LIST1, SE_ADD1, SE_CHANGE1,
+       SE_REMOVE1, SE_KEEP, SE_CANCEL, SE_OK };
+static t20_rule se_r[2][MAXRULES];    /* 0: include, 1: exclude */
+static short se_n[2];
+static char se_name[40];
+static int se_keep;
+static ui_list se_list[2];
+static const t20_selector *se_sel;    /* the one edited; NULL: a new one */
+
+static void se_free(void)
+{
+    short k, i;
+    for (k = 0; k < 2; k++) {
+        for (i = 0; i < se_n[k]; i++) free((char *)se_r[k][i].pat);
+        se_n[k] = 0;
+    }
+}
+
+static void se_cell(short k, short row, char *b, size_t n)
+{
+    rule_words(&se_r[k][row], b, n);
+}
+static void se_cell0(ui_win *w, short row, short col, char *b, size_t n)
+{
+    (void)w; (void)col;
+    se_cell(0, row, b, n);
+}
+static void se_cell1(ui_win *w, short row, short col, char *b, size_t n)
+{
+    (void)w; (void)col;
+    se_cell(1, row, b, n);
+}
+
+static short se_rows(void) { return 4; }
+
+static short se_part(ui_win *w, short y, short k, const char *label)
+{
+    static const char *const tags[2][4] = { { "include", "addinc", "changeinc", "removeinc" },
+                                            { "exclude", "addexc", "changeexc", "removeexc" } };
+    short W = w->ww, bw = ui_text_w("Change...", 0) + 24, bh = ui_button_h();
+    short lh = 4 + se_rows() * ui_list_row_h(), base = k ? SE_LIST1 : SE_LIST0;
+    ui_list *l = &se_list[k];
+    ui_ctl *c;
+
+    ui_add(w, CT_LABEL, 0, 12, y, W - 24, hchar, label);
+    y += hchar + 4;
+    l->n = se_n[k];
+    l->ncols = 1;
+    l->head[0] = NULL;
+    l->cell = k ? se_cell1 : se_cell0;
+    if (l->sel >= l->n) l->sel = (short)(l->n - 1);
+    c = ui_add(w, CT_LIST, base, 12, y, W - 24 - bw - 10, lh, NULL);
+    c->list = l; c->tag = tags[k][0];
+    c = ui_add(w, CT_BUTTON, base + 1, W - bw - 12, y, bw, bh, "Add...");
+    c->tag = tags[k][1];
+    if (se_n[k] >= MAXRULES) c->flags = CF_DISABLED;
+    c = ui_add(w, CT_BUTTON, base + 2, W - bw - 12, y + bh + 6, bw, bh, "Change...");
+    c->tag = tags[k][2];
+    if (l->sel < 0) c->flags = CF_DISABLED;
+    c = ui_add(w, CT_BUTTON, base + 3, W - bw - 12, y + 2 * (bh + 6), bw, bh, "Remove");
+    c->tag = tags[k][3];
+    if (l->sel < 0) c->flags = CF_DISABLED;
+    return y + lh + 12;
+}
+
+static void se_build(ui_win *w)
+{
+    short W = w->ww, bh = ui_button_h(), y = 12, lw = ui_text_w("Name:", 0) + 12;
+    ui_ctl *c;
+    ui_add(w, CT_LABEL, 0, 12, y + 3, lw, hchar, "Name:");
+    c = ui_add(w, CT_FIELD, SE_NAME, 12 + lw, y, 260, hchar + 6, NULL);
+    c->buf = se_name; c->len = sizeof se_name; c->cur = (short)strlen(se_name); c->tag = "name";
+    y += hchar + 18;
+    y = se_part(w, y, 0, "Back up a file when one of these is true:");
+    y = se_part(w, y, 1, "But leave it out when one of these is true:");
+    c = ui_add(w, CT_CHECK, SE_KEEP, 12, y, W - 24, hchar, "Keep empty folders");
+    c->val = &se_keep; c->tag = "keep";
+    c = ui_add(w, CT_BUTTON, SE_CANCEL, W - 2 * 92 - 20, w->wh - bh - 12, 92, bh, "Cancel");
+    c->flags = CF_CANCEL; c->tag = "cancel";
+    c = ui_add(w, CT_BUTTON, SE_OK, W - 92 - 12, w->wh - bh - 12, 92, bh, "Save");
+    c->flags = CF_DEFAULT; c->tag = "save";
+}
+
+static int se_action(ui_win *w, short id, short how)
+{
+    short k = (id >= SE_LIST1 && id <= SE_REMOVE1) ? 1 : 0;
+    short base = k ? SE_LIST1 : SE_LIST0;
+    ui_list *l = &se_list[k];
+    const t20_selector *other;
+
+    if (id >= SE_LIST0 && id <= SE_REMOVE1) {
+        switch (id - base) {
+        case 0:                                   /* the list */
+            if (how == LA_OPEN && l->sel >= 0 && rule_edit(&se_r[k][l->sel], 0, k)) {}
+            ui_rebuild(w);
+            return 0;
+        case 1:
+            if (se_n[k] < MAXRULES && rule_edit(&se_r[k][se_n[k]], 1, k)) {
+                l->sel = se_n[k]++;
+            }
+            ui_rebuild(w);
+            return 0;
+        case 2:
+            if (l->sel >= 0) rule_edit(&se_r[k][l->sel], 0, k);
+            ui_rebuild(w);
+            return 0;
+        case 3:
+            if (l->sel >= 0) {
+                free((char *)se_r[k][l->sel].pat);
+                memmove(&se_r[k][l->sel], &se_r[k][l->sel + 1],
+                        (size_t)(se_n[k] - l->sel - 1) * sizeof se_r[k][0]);
+                se_n[k]--;
+                if (l->sel >= se_n[k]) l->sel = (short)(se_n[k] - 1);
+            }
+            ui_rebuild(w);
+            return 0;
+        }
+    }
+    switch (id) {
+    case SE_OK:
+        if (!*trim(se_name)) {
+            alert(1, "Give the selector a name.", " OK ");
+            return 0;
+        }
+        if (strpbrk(se_name, "*?")) {
+            alert(1, "A selector's name can't have * or ? in it.", " OK ");
+            return 0;
+        }
+        other = t20_selector_find(se_name);
+        if (other && other != se_sel) {
+            alert(1, "There is already a selector with that name.", " OK ");
+            return 0;
+        }
+        if (!se_n[0]) {
+            alert(1, "Add a rule to the first list: without one the selector chooses "
+                     "nothing.", " OK ");
+            return 0;
+        }
+        return 1;
+    case SE_CANCEL:
+    case UI_CLOSE:
+        return 1;
+    }
+    return 0;
+}
+
+/* edit sel (NULL: make a new one); 1 when saved */
+static int selector_edit(const t20_selector *sel)
+{
+    static ui_win w;
+    const t20_rule *r;
+    t20_selector *t;
+    char text[400];
+    short k, i;
+    int saved = 0;
+
+    se_free();
+    se_sel = sel;
+    se_list[0].sel = se_list[1].sel = -1;
+    se_list[0].top = se_list[1].top = 0;
+    copy(se_name, sel ? sel->title : "", sizeof se_name);
+    se_keep = sel ? sel->keep_empty : 1;
+    for (k = 0; sel && k < 2; k++)
+        for (r = k ? sel->exc : sel->inc; r->pat && se_n[k] < MAXRULES; r++) {
+            se_r[k][se_n[k]] = *r;
+            se_r[k][se_n[k]++].pat = t20_strdup(r->pat);
+        }
+    memset(&w, 0, sizeof w);
+    w.h = -1;
+    copy(w.title, sel ? " Edit Selector " : " New Selector ", sizeof w.title);
+    w.ww = 560;
+    w.wh = 12 + hchar + 18 + 2 * (hchar + 4 + 4 + se_rows() * ui_list_row_h() + 12) + hchar +
+           16 + ui_button_h() + 12;
+    if (w.wh < 12 + hchar + 18 + 2 * (hchar + 4 + 3 * (ui_button_h() + 6) + 12) + hchar + 16 +
+               ui_button_h() + 12)
+        w.wh = 12 + hchar + 18 + 2 * (hchar + 4 + 3 * (ui_button_h() + 6) + 12) + hchar + 16 +
+               ui_button_h() + 12;
+    w.build = se_build;
+    w.action = se_action;
+    if (ui_modal(&w) == SE_OK) {
+        t = sel ? (t20_selector *)sel : t20_selector_add(trim(se_name));
+        t20_selector_rename(t, trim(se_name));
+        t20_selector_clear(t);
+        t->keep_empty = se_keep;
+        for (k = 0; k < 2; k++)
+            for (i = 0; i < se_n[k]; i++) {
+                t20_rule_text(&se_r[k][i], text, sizeof text);
+                t20_selector_rule(t, k, text);
+            }
+        if (t20_selectors_save(sel_file) != T20_OK)
+            alert(1, "SELECT.CNF couldn't be written.", " OK ");
+        app_log("%s the selector \"%s\"", sel ? "Changed" : "Made", t->title);
+        saved = 1;
+    }
+    se_free();
+    return saved;
+}
+
+/* ======================================================================
+ * Preferences
+ * ====================================================================== */
+enum { PF_LOOK = 1, PF_COMPRESS, PF_VERIFY, PF_LOG, PF_CANCEL, PF_OK };
+static char pf_log[12];
+static const char *const look_names[] = { "GoMiNT look", "Atari look" };
+
+static void pf_build(ui_win *w)
+{
+    short W = w->ww, bh = ui_button_h(), y = 12, lw = ui_text_w("Log size:", 0) + 12;
+    ui_ctl *c;
+    ui_add(w, CT_LABEL, 0, 12, y + 3, lw, hchar, "Look:");
+    c = ui_add(w, CT_POPUP, PF_LOOK, 12 + lw, y, ui_text_w("GoMiNT look", 0) + 40, hchar + 6,
+               NULL);
+    c->items = look_names; c->nitems = 2; c->val = &cfg.look; c->tag = "look";
+    y += hchar + 8;
+    c = ui_add(w, CT_LABEL, 0, 12 + lw, y, W - lw - 24, ui_line_h(1),
+               "GoMiNT's Platinum style, or the plain Atari look of your AES.");
+    c->flags = CF_SMALL | CF_GREY;
+    y += ui_line_h(1) + 12;
+    c = ui_add(w, CT_CHECK, PF_COMPRESS, 12, y, W - 24, hchar, "Compress the files in new backup sets");
+    c->val = &cfg.compress; c->tag = "compress";
+    y += hchar + 2;
+    c = ui_add(w, CT_TEXT, 0, 12 + 22, y, W - 24 - 22, 2 * (ui_line_h(1) + 1),
+               "Fast compression: sets take less room, backups take a little longer. "
+               "ZIP, LZH, JPG and other packed files are kept as they are.");
+    c->flags = CF_SMALL | CF_GREY;
+    y += 2 * (ui_line_h(1) + 1) + 10;
+    c = ui_add(w, CT_CHECK, PF_VERIFY, 12, y, W - 24, hchar, "Verify after every backup");
+    c->val = &cfg.verify; c->tag = "verify";
+    y += hchar + 14;
+    ui_add(w, CT_LABEL, 0, 12, y + 3, lw, hchar, "Log size:");
+    c = ui_add(w, CT_FIELD, PF_LOG, 12 + lw, y, 80, hchar + 6, NULL);
+    c->buf = pf_log; c->len = sizeof pf_log; c->cur = (short)strlen(pf_log); c->tag = "logsize";
+    ui_add(w, CT_LABEL, 0, 12 + lw + 88, y + 3, 200, hchar, "KB, oldest lines go first");
+    c = ui_add(w, CT_BUTTON, PF_CANCEL, W - 2 * 92 - 20, w->wh - bh - 12, 92, bh, "Cancel");
+    c->flags = CF_CANCEL; c->tag = "cancel";
+    c = ui_add(w, CT_BUTTON, PF_OK, W - 92 - 12, w->wh - bh - 12, 92, bh, "OK");
+    c->flags = CF_DEFAULT; c->tag = "ok";
+}
+
+static int pf_action(ui_win *w, short id, short how)
+{
+    (void)w; (void)how;
+    if (id == PF_OK) {
+        if (atol(pf_log) < 16) {
+            alert(1, "The log needs at least 16 KB.", " OK ");
+            return 0;
+        }
+        return 1;
+    }
+    return id == PF_CANCEL || id == UI_CLOSE;
+}
+
+static void prefs_window(void)
+{
+    static ui_win w;
+    int look = cfg.look, compress = cfg.compress, verify = cfg.verify;
+    snprintf(pf_log, sizeof pf_log, "%ld", cfg.log_kb);
+    memset(&w, 0, sizeof w);
+    w.h = -1;
+    copy(w.title, " Preferences ", sizeof w.title);
+    w.ww = 440;
+    w.wh = 12 + hchar + 8 + ui_line_h(1) + 12 + hchar + 2 + 2 * (ui_line_h(1) + 1) + 10 +
+           hchar + 14 + hchar + 6 + 16 + ui_button_h() + 12;
+    w.build = pf_build;
+    w.action = pf_action;
+    if (ui_modal(&w) != PF_OK) {
+        cfg.look = look;
+        cfg.compress = compress;
+        cfg.verify = verify;
+        return;
+    }
+    cfg.log_kb = atol(pf_log);
+    cfg_save();
+    if (cfg.look != look) {
+        ui_look = (short)cfg.look;
+        ui_redraw_all();
+    }
+}
+
+/* ======================================================================
+ * Duplicate
+ * ====================================================================== */
+enum { D_SRC = 1, D_SRCBTN, D_DST, D_DSTBTN, D_SELECT, D_MIRROR, D_VERIFY, D_CANCEL, D_GO };
+
+static void d_build(ui_win *w)
+{
+    short W = w->ww, bh = ui_button_h(), y = 12, lw = ui_text_w("Selecting:", 0) + 12;
+    short bw = ui_text_w("Choose...", 0) + 24, fw = W - 12 - lw - bw - 20, ph = hchar + 6;
+    ui_ctl *c;
+
+    ui_add(w, CT_LABEL, 0, 12, y + 3, lw, hchar, "From:");
+    c = ui_add(w, CT_FIELD, D_SRC, 12 + lw, y, fw, ph, NULL);
+    c->buf = cfg.dup_src; c->len = PATHLEN; c->cur = (short)strlen(cfg.dup_src); c->tag = "from";
+    c = ui_add(w, CT_BUTTON, D_SRCBTN, W - bw - 12, y - 1, bw, bh, "Choose...");
+    c->tag = "choosefrom";
+    y += ph + 10;
+    ui_add(w, CT_LABEL, 0, 12, y + 3, lw, hchar, "To:");
+    c = ui_add(w, CT_FIELD, D_DST, 12 + lw, y, fw, ph, NULL);
+    c->buf = cfg.dup_dst; c->len = PATHLEN; c->cur = (short)strlen(cfg.dup_dst); c->tag = "to";
+    c = ui_add(w, CT_BUTTON, D_DSTBTN, W - bw - 12, y - 1, bw, bh, "Choose...");
+    c->tag = "chooseto";
+    y += ph + 2;
+    c = ui_add(w, CT_LABEL, 0, 12 + lw, y, W - lw - 24, ui_line_h(1),
+               "A folder on another drive, or on a network drive (NFS).");
+    c->flags = CF_SMALL | CF_GREY;
+    y += ui_line_h(1) + 10;
+    ui_add(w, CT_LABEL, 0, 12, y + 3, lw, hchar, "Selecting:");
+    c = ui_add(w, CT_POPUP, D_SELECT, 12 + lw, y, fw, ph, NULL);
+    c->items = sel_items; c->nitems = nsel_items; c->val = &cfg.dup_sel; c->tag = "selector";
+    y += ph + 14;
+    c = ui_add(w, CT_CHECK, D_MIRROR, 12 + lw, y, W - lw - 24, hchar,
+               "Remove what isn't in the source");
+    c->val = &cfg.dup_mirror; c->tag = "mirror";
+    y += hchar + 2;
+    c = ui_add(w, CT_TEXT, 0, 12 + lw + 22, y, W - lw - 46, 2 * (ui_line_h(1) + 1),
+               "Makes the copy a mirror. A folder that holds a backup set is never "
+               "touched.");
+    c->flags = CF_SMALL | CF_GREY;
+    y += 2 * (ui_line_h(1) + 1) + 8;
+    c = ui_add(w, CT_CHECK, D_VERIFY, 12 + lw, y, W - lw - 24, hchar, "Verify the copies");
+    c->val = &cfg.dup_verify; c->tag = "verify";
+    c = ui_add(w, CT_BUTTON, D_CANCEL, W - 2 * 100 - 20, w->wh - bh - 12, 100, bh, "Cancel");
+    c->flags = CF_CANCEL; c->tag = "cancel";
+    c = ui_add(w, CT_BUTTON, D_GO, W - 100 - 12, w->wh - bh - 12, 100, bh, "Duplicate");
+    c->flags = CF_DEFAULT; c->tag = "duplicate";
+}
+
+static int d_action(ui_win *w, short id, short how)
+{
+    (void)how;
+    switch (id) {
+    case D_SRCBTN:
+        if (choose_folder("Duplicate from", cfg.dup_src, PATHLEN)) ui_rebuild(w);
+        return 0;
+    case D_DSTBTN:
+        if (choose_folder("Duplicate to", cfg.dup_dst, PATHLEN)) ui_rebuild(w);
+        return 0;
+    case D_GO:
+        if (!*trim(cfg.dup_src) || !*trim(cfg.dup_dst)) {
+            alert(1, "Choose the folder to copy from and the one to copy to.", " OK ");
+            return 0;
+        }
+        return 1;
+    case D_CANCEL:
+    case UI_CLOSE:
+        return 1;
+    }
+    return 0;
+}
+
+static void duplicate_window(void)
+{
+    static ui_win w;
+    t20_duplicate_opts o;
+    t20_duplicate_result r;
+    char res[200], a[24];
+    int k;
+
+    sel_items_read();
+    if (cfg.dup_sel >= nsel_items) cfg.dup_sel = 0;
+    memset(&w, 0, sizeof w);
+    w.h = -1;
+    copy(w.title, " Duplicate ", sizeof w.title);
+    w.ww = 520;
+    w.wh = 12 + 2 * (hchar + 16) + ui_line_h(1) + 4 + hchar + 20 + hchar + 2 +
+           2 * (ui_line_h(1) + 1) + 8 + hchar + 18 + ui_button_h() + 12;
+    w.build = d_build;
+    w.action = d_action;
+    k = ui_modal(&w);
+    cfg_save();
+    if (k != D_GO) return;
+    if (cfg.dup_mirror) {
+        char m[2 * PATHLEN + 80];
+        snprintf(m, sizeof m, "Files and folders in %s that aren't in %s will be deleted.",
+                 cfg.dup_dst, cfg.dup_src);
+        if (alert(2, m, "Cancel|Duplicate") != 2) return;
+    }
+    memset(&o, 0, sizeof o);
+    o.source = cfg.dup_src;
+    o.dest = cfg.dup_dst;
+    o.sel = t20_selector_builtin(cfg.dup_sel);
+    o.remove_extra = cfg.dup_mirror;
+    o.verify = cfg.dup_verify;
+    o.progress = ex_progress;
+    if (!ex_begin(" Duplicate ", "Starting", 1)) return;
+    k = t20_duplicate(&o, &r);
+    fmt_size(a, sizeof a, r.bytes_copied);
+    if (k == T20_STOPPED)
+        snprintf(res, sizeof res, "Stopped. %lu files were copied before that.", r.files_copied);
+    else if (k == T20_ERR && !r.files_chosen && !r.errors)
+        snprintf(res, sizeof res, "%s", last_err[0] ? last_err : "Nothing was copied: see the log.");
+    else {
+        char rm[40] = "";
+        if (cfg.dup_mirror) snprintf(rm, sizeof rm, ", %lu removed", r.removed);
+        snprintf(res, sizeof res, "%lu files copied (%s), %lu already the same%s. %lu %s%s",
+                 r.files_copied, a, r.files_same, rm,
+                 r.errors, r.errors == 1 ? "problem" : "problems",
+                 r.errors ? ": see the log." : ".");
+    }
+    ex_end(k == T20_STOPPED ? "Stopped" : k == T20_OK ? "Done" : "Done, with problems", res);
+}
+
+/* ======================================================================
+ * Reports: Backup Report and Set Contents
+ * ====================================================================== */
+#define MAXREP 96
+static struct {
+    char source[PATHLEN], set[40];
+    int64_t last;
+    unsigned long count;
+} rp[MAXREP];
+static short nrp;
+static ui_list rp_list;
+static char rp_status[100];
+
+static int rp_cmp(const void *a, const void *b)
+{
+    const char *x = (const char *)a, *y = (const char *)b;   /* source comes first */
+    int c = ci_cmp(x, y);
+    return c ? c : ci_cmp(x + PATHLEN, y + PATHLEN);
+}
+
+static void rp_read(void)
+{
+    short i;
+    size_t k, m;
+    nrp = 0;
+    graf_mouse(BUSY_BEE, NULL);
+    t20_set_log(NULL, NULL);
+    for (i = 0; i < cfg.nsets; i++) {
+        t20_set *s = t20_set_open(cfg.sets[i]);
+        if (!s) continue;
+        for (k = 0; k < s->cat->nlatest && nrp < MAXREP; k++) {
+            const t20_snapshot *sn = &s->cat->latest[k];
+            copy(rp[nrp].source, sn->source, PATHLEN);
+            to_atari(rp[nrp].source);
+            copy(rp[nrp].set, s->name, sizeof rp[nrp].set);
+            rp[nrp].last = sn->time;
+            rp[nrp].count = 0;
+            for (m = 0; m < s->cat->nolder; m++)
+                if (!strcmp(s->cat->older[m].source, sn->source)) rp[nrp].count++;
+            nrp++;
+        }
+        t20_set_close(s);
+    }
+    t20_set_log(engine_log, NULL);
+    graf_mouse(ARROW, NULL);
+    qsort(rp, (size_t)nrp, sizeof rp[0], rp_cmp);
+    snprintf(rp_status, sizeof rp_status, "%d %s in %d backup %s.", nrp,
+             nrp == 1 ? "source" : "sources", cfg.nsets, cfg.nsets == 1 ? "set" : "sets");
+}
+
+static void rp_cell(ui_win *w, short row, short col, char *b, size_t n)
+{
+    long days;
+    (void)w;
+    switch (col) {
+    case 0: copy(b, rp[row].source, n); break;
+    case 1: copy(b, rp[row].set, n); break;
+    case 2: fmt_time(b, n, rp[row].last); break;
+    case 3:
+        days = (long)(((int64_t)time(NULL) - rp[row].last) / 86400);
+        if (days <= 0) copy(b, "today", n);
+        else snprintf(b, n, "%ld %s", days, days == 1 ? "day" : "days");
+        break;
+    default: snprintf(b, n, "%lu", rp[row].count); break;
+    }
+}
+
+enum { RP_LIST = 1, RP_OK };
+
+static void rp_build(ui_win *w)
+{
+    short W = w->ww, bh = ui_button_h();
+    ui_ctl *c;
+    rp_list.n = nrp;
+    rp_list.ncols = 5;
+    rp_list.colw[0] = 150; rp_list.colw[1] = 110; rp_list.colw[2] = 130; rp_list.colw[3] = 70;
+    rp_list.head[0] = "Source"; rp_list.head[1] = "Backup Set"; rp_list.head[2] = "Last Backup";
+    rp_list.head[3] = "Ago"; rp_list.head[4] = "Backups";
+    rp_list.cell = rp_cell;
+    c = ui_add(w, CT_LIST, RP_LIST, 12, 10, W - 24, 4 + ui_line_h(1) + 5 + 12 * ui_list_row_h(),
+               NULL);
+    c->list = &rp_list; c->tag = "report";
+    c = ui_add(w, CT_LABEL, 0, 12, w->wh - bh - 8, W - 130, ui_line_h(1), rp_status);
+    c->flags = CF_SMALL | CF_GREY;
+    c = ui_add(w, CT_BUTTON, RP_OK, W - 92 - 12, w->wh - bh - 12, 92, bh, "OK");
+    c->flags = CF_DEFAULT | CF_CANCEL; c->tag = "ok";
+}
+
+static int rp_action(ui_win *w, short id, short how)
+{
+    (void)w; (void)how;
+    return id == RP_OK || id == UI_CLOSE;
+}
+
+static void backup_report(void)
+{
+    static ui_win w;
+    rp_read();
+    rp_list.sel = -1;
+    rp_list.top = 0;
+    memset(&w, 0, sizeof w);
+    w.h = -1;
+    copy(w.title, " Backup Report ", sizeof w.title);
+    w.ww = 600;
+    w.wh = 10 + 4 + ui_line_h(1) + 5 + 12 * ui_list_row_h() + 10 + ui_button_h() + 12;
+    w.build = rp_build;
+    w.action = rp_action;
+    ui_modal(&w);
+}
+
+/* ---- Set Contents: the backups in a set -------------------------------------------------- */
+#define MAXCT 200
+static struct {
+    unsigned long no, files;
+    int64_t time;
+    uint64_t bytes;
+    char sources[120];
+} ct[MAXCT];
+static short nct;
+static ui_list ct_list;
+static char ct_head[120], ct_where[PATHLEN], ct_total[100];
+
+static void ct_cell(ui_win *w, short row, short col, char *b, size_t n)
+{
+    short i = (short)(nct - 1 - row);                    /* the newest first */
+    (void)w;
+    switch (col) {
+    case 0: snprintf(b, n, "%lu", ct[i].no); break;
+    case 1: fmt_time(b, n, ct[i].time); break;
+    case 2: snprintf(b, n, "%lu", ct[i].files); break;
+    case 3: fmt_size(b, n, ct[i].bytes); break;
+    default: copy(b, ct[i].sources, n); break;
+    }
+}
+
+enum { CN_LIST = 1, CN_OK };
+
+static void ct_build(ui_win *w)
+{
+    short W = w->ww, bh = ui_button_h(), y = 10;
+    ui_ctl *c;
+    ui_add(w, CT_LABEL, 0, 12, y, W - 24, hchar, ct_head);
+    c = ui_add(w, CT_LABEL, 0, 12, y + hchar + 1, W - 24, ui_line_h(1), ct_where);
+    c->flags = CF_SMALL | CF_GREY;
+    y += hchar + ui_line_h(1) + 8;
+    ct_list.n = nct;
+    ct_list.ncols = 5;
+    ct_list.colw[0] = 60; ct_list.colw[1] = 130; ct_list.colw[2] = 60; ct_list.colw[3] = 80;
+    ct_list.head[0] = "Backup"; ct_list.head[1] = "Date"; ct_list.head[2] = "Files";
+    ct_list.head[3] = "Stored"; ct_list.head[4] = "Sources";
+    ct_list.cell = ct_cell;
+    c = ui_add(w, CT_LIST, CN_LIST, 12, y, W - 24, 4 + ui_line_h(1) + 5 + 10 * ui_list_row_h(),
+               NULL);
+    c->list = &ct_list; c->tag = "contents";
+    c = ui_add(w, CT_LABEL, 0, 12, w->wh - bh - 8, W - 130, hchar, ct_total);
+    c = ui_add(w, CT_BUTTON, CN_OK, W - 92 - 12, w->wh - bh - 12, 92, bh, "OK");
+    c->flags = CF_DEFAULT | CF_CANCEL; c->tag = "ok";
+}
+
+static int ct_action(ui_win *w, short id, short how)
+{
+    (void)w; (void)how;
+    return id == CN_OK || id == UI_CLOSE;
+}
+
+static void set_contents(void)
+{
+    static ui_win w;
+    char path[PATHLEN], a[24];
+    uint64_t total = 0;
+    t20_set *s;
+    size_t k, m;
+
+    copy(path, cfg.set, sizeof path);
+    if (!sets_window(1, path, sizeof path)) return;
+    last_err[0] = 0;
+    graf_mouse(BUSY_BEE, NULL);
+    s = t20_set_open(path);
+    graf_mouse(ARROW, NULL);
+    if (!s) { err_alert("The backup set can't be opened."); return; }
+    nct = 0;
+    for (k = 0; k < s->cat->nsess && nct < MAXCT; k++) {
+        const t20_session *se = &s->cat->sess[k];
+        size_t used = 0;
+        ct[nct].no = se->no;
+        ct[nct].time = se->time;
+        ct[nct].files = se->files;
+        ct[nct].bytes = se->bytes;
+        ct[nct].sources[0] = 0;
+        for (m = 0; m < s->cat->nolder; m++) {
+            char src[PATHLEN];
+            if (s->cat->older[m].session != se->no) continue;
+            copy(src, s->cat->older[m].source, sizeof src);
+            to_atari(src);
+            if (used + strlen(src) + 3 < sizeof ct[nct].sources) {
+                snprintf(ct[nct].sources + used, sizeof ct[nct].sources - used, "%s%s",
+                         used ? ", " : "", src);
+                used = strlen(ct[nct].sources);
+            }
+        }
+        total += se->bytes;
+        nct++;
+    }
+    snprintf(ct_head, sizeof ct_head, "Backup set \"%s\"%s", s->name,
+             s->compress ? ", compressed" : "");
+    show_where(path, ct_where, sizeof ct_where);
+    fmt_size(a, sizeof a, total);
+    snprintf(ct_total, sizeof ct_total, "%lu %s, %lu files, %s stored.",
+             (unsigned long)s->cat->nsess, s->cat->nsess == 1 ? "backup" : "backups",
+             (unsigned long)s->cat->nfiles, a);
+    t20_set_close(s);
+    ct_list.sel = -1;
+    ct_list.top = 0;
+    memset(&w, 0, sizeof w);
+    w.h = -1;
+    copy(w.title, " Set Contents ", sizeof w.title);
+    w.ww = 600;
+    w.wh = 10 + hchar + ui_line_h(1) + 8 + 4 + ui_line_h(1) + 5 + 10 * ui_list_row_h() + 10 +
+           ui_button_h() + 12;
+    w.build = ct_build;
+    w.action = ct_action;
+    ui_modal(&w);
+}
+
+/* ======================================================================
  * The main window
  * ====================================================================== */
 enum { MC_TAB = 1, MC_BACKUP = 10, MC_RESTORE, MC_DUPLICATE, MC_VERIFY, MC_UPDATE, MC_REBUILD,
-       MC_LOOK, MC_SETS, MC_VOLUMES, MC_LOG, MC_SELLIST, MC_STATUS };
+       MC_PREFS, MC_SETS, MC_VOLUMES, MC_LOG, MC_REPORT, MC_CONTENTS, MC_SELLIST, MC_SELNEW,
+       MC_SELEDIT, MC_SELDEL, MC_STATUS };
 static ui_win mw;
 static int page;
 static const char *const tab_names[] = { "Backup", "Tools", "Sets", "Selectors", "Reports" };
-static const char *const look_names[] = { "GoMiNT look", "Atari look" };
 static ui_list m_sel;
 
 static void m_sel_cell(ui_win *w, short row, short col, char *b, size_t n)
 {
     const t20_selector *s = t20_selector_builtin(row);
+    const t20_rule *r;
+    int k = 0;
     static const char *const what[] = {
         "every file and folder",
         "leaves out *.TMP, *.BAK and TMP, TEMP and CACHE folders",
@@ -2180,8 +3049,12 @@ static void m_sel_cell(ui_win *w, short row, short col, char *b, size_t n)
         "AUTO, MINT, GEMSYS, CPX and the settings at the top"
     };
     (void)w;
-    if (col == 0) copy(b, s->title, n);
-    else copy(b, row < 5 ? what[row] : "", n);
+    if (col == 0) { copy(b, s->title, n); return; }
+    if (!t20_selector_custom(s)) { copy(b, row < 5 ? what[row] : "", n); return; }
+    for (r = s->inc; r->pat; r++) k++;
+    for (r = s->exc; r->pat; r++) k++;
+    if (k == 1) rule_words(s->inc, b, n);
+    else snprintf(b, n, "your own: %d rules", k);
 }
 
 /* the command buttons: as wide as the longest label needs */
@@ -2227,7 +3100,7 @@ static void m_build(ui_win *w)
                   "Get files back from a backup set: a whole volume, files you mark "
                   "in a backup, or files you find by name.", 0);
         m_cmd(w, y, MC_DUPLICATE, "Duplicate...", "duplicate",
-              "Keep a copy of a folder up to date somewhere else. (A later version.)", 1);
+              "Keep a copy of a folder up to date on another drive or a network drive.", 0);
         break;
     case 1:
         y = m_cmd(w, y, MC_VERIFY, "Verify...", "verify",
@@ -2238,11 +3111,8 @@ static void m_build(ui_win *w)
         y = m_cmd(w, y, MC_REBUILD, "Rebuild Catalog...", "rebuild",
                   "Make a new catalog from the backup set itself, if the catalog is lost "
                   "or damaged.", 0);
-        c = ui_add(w, CT_POPUP, MC_LOOK, 16, y, m_cmd_w(), hchar + 6, NULL);
-        c->items = look_names; c->nitems = 2; c->val = &cfg.look; c->tag = "look";
-        ui_add(w, CT_TEXT, 0, 16 + m_cmd_w() + 16, y + 3, W - m_cmd_w() - 48, 2 * hchar + 2,
-               "How Twenty20 looks: GoMiNT's Platinum style, or the plain Atari look "
-               "of your AES.");
+        m_cmd(w, y, MC_PREFS, "Preferences...", "prefs",
+              "How Twenty20 looks, compression for new sets, verifying, the log.", 0);
         break;
     case 2:
         y = m_cmd(w, y, MC_SETS, "Backup Sets...", "sets",
@@ -2251,22 +3121,42 @@ static void m_build(ui_win *w)
         m_cmd(w, y, MC_VOLUMES, "Volumes...", "volumes",
               "Your drives, and Subvolumes: folders you back up as if they were drives.", 0);
         break;
-    case 3:
-        m_sel.n = 5;
+    case 3: {
+        short bh = ui_button_h(), rows;
+        int custom;
+        m_sel.n = 0;
+        while (t20_selector_builtin(m_sel.n)) m_sel.n++;
         m_sel.ncols = 2;
         m_sel.colw[0] = 170;
         m_sel.head[0] = "Selector"; m_sel.head[1] = "Chooses";
         m_sel.cell = m_sel_cell;
-        m_sel.sel = -1;
+        if (m_sel.sel >= m_sel.n) m_sel.sel = -1;
+        rows = (short)((w->wh - ui_line_h(1) - 16 - y - bh - 14 - 4 - ui_line_h(1) - 5) /
+                       ui_list_row_h());
         c = ui_add(w, CT_LIST, MC_SELLIST, 16, y, W - 32,
-                   4 + ui_line_h(1) + 5 + 5 * ui_list_row_h(), NULL);
-        c->list = &m_sel;
-        c = ui_add(w, CT_TEXT, 0, 16, c->r.g_y + c->r.g_h + 8, W - 32, 2 * hchar + 2,
-                   "A selector chooses what a backup copies. You can make your own in a "
-                   "later version.");
-        c->flags = CF_GREY;
+                   4 + ui_line_h(1) + 5 + rows * ui_list_row_h(), NULL);
+        c->list = &m_sel; c->tag = "selectors";
+        y = c->r.g_y + c->r.g_h + 8;
+        custom = m_sel.sel >= 0 && t20_selector_custom(t20_selector_builtin(m_sel.sel));
+        x = 16;
+        c = ui_add(w, CT_BUTTON, MC_SELNEW, x, y, 110, bh, "New...");
+        c->tag = "selnew";
+        c = ui_add(w, CT_BUTTON, MC_SELEDIT, x + 120, y, 110, bh, "Edit...");
+        c->tag = "seledit";
+        if (!custom) c->flags = CF_DISABLED;
+        c = ui_add(w, CT_BUTTON, MC_SELDEL, x + 240, y, 110, bh, "Delete");
+        c->tag = "seldelete";
+        if (!custom) c->flags = CF_DISABLED;
+        c = ui_add(w, CT_LABEL, 0, x + 362, y + 4, W - x - 362 - 16, ui_line_h(1),
+                   "Your own selectors: SELECT.CNF");
+        c->flags = CF_SMALL | CF_GREY;
         break;
+    }
     case 4:
+        y = m_cmd(w, y, MC_REPORT, "Backup Report...", "report",
+                  "Every source in your backup sets, and how long ago it was backed up.", 0);
+        y = m_cmd(w, y, MC_CONTENTS, "Set Contents...", "contents",
+                  "The backups in a set: when, how many files, and from where.", 0);
         m_cmd(w, y, MC_LOG, "Log...", "log",
               "Everything Twenty20 has done, with any problems it found.", 0);
         break;
@@ -2278,7 +3168,6 @@ static void m_build(ui_win *w)
 
 static int m_action(ui_win *w, short id, short how)
 {
-    (void)how;
     if (id >= MC_TAB && id < MC_TAB + 5) {
         ui_rebuild(w);
         return 0;
@@ -2292,11 +3181,51 @@ static int m_action(ui_win *w, short id, short how)
     case MC_SETS:    sets_window(0, NULL, 0); break;
     case MC_VOLUMES: volumes_window(0); break;
     case MC_LOG:     log_open(); break;
-    case MC_LOOK:
-        ui_look = (short)cfg.look;
-        cfg_save();
+    case MC_REPORT:  backup_report(); break;
+    case MC_CONTENTS: set_contents(); break;
+    case MC_DUPLICATE: duplicate_window(); break;
+    case MC_PREFS:
+        prefs_window();
         ui_rebuild(w);
-        ui_redraw_all();
+        break;
+    case MC_SELLIST:
+        if (how == LA_OPEN && m_sel.sel >= 0 &&
+            t20_selector_custom(t20_selector_builtin(m_sel.sel)))
+            selector_edit(t20_selector_builtin(m_sel.sel));
+        ui_rebuild(w);
+        break;
+    case MC_SELNEW:
+        if (selector_edit(NULL)) {
+            m_sel.n = 0;
+            while (t20_selector_builtin(m_sel.n)) m_sel.n++;
+            m_sel.sel = (short)(m_sel.n - 1);
+        }
+        ui_rebuild(w);
+        break;
+    case MC_SELEDIT:
+        if (m_sel.sel >= 0) selector_edit(t20_selector_builtin(m_sel.sel));
+        ui_rebuild(w);
+        break;
+    case MC_SELDEL:
+        if (m_sel.sel >= 0) {
+            const t20_selector *sel = t20_selector_builtin(m_sel.sel);
+            char m[120], name[48];
+            copy(name, sel->title, sizeof name);
+            snprintf(m, sizeof m, "Delete the selector \"%s\"?", name);
+            if (alert(2, m, "Cancel|Delete") == 2) {
+                int i = m_sel.sel;
+                t20_selector_remove(sel);
+                if (cfg.selector == i) cfg.selector = 0;
+                else if (cfg.selector > i) cfg.selector--;
+                if (cfg.dup_sel == i) cfg.dup_sel = 0;
+                else if (cfg.dup_sel > i) cfg.dup_sel--;
+                t20_selectors_save(sel_file);
+                cfg_save();
+                app_log("Deleted the selector \"%s\"", name);
+                m_sel.sel = -1;
+            }
+        }
+        ui_rebuild(w);
         break;
     case UI_CLOSE:
         ui_quit = 1;
@@ -2455,6 +3384,9 @@ int main(void)
     }
     snprintf(cfg_file, sizeof cfg_file, "%sTWENTY20.CNF", cfg_dir);
     snprintf(log_file, sizeof log_file, "%sTWENTY20.LOG", cfg_dir);
+    snprintf(sel_file, sizeof sel_file, "%sSELECT.CNF", cfg_dir);
+    t20_set_log(engine_log, NULL);
+    t20_selectors_load(sel_file);         /* before the settings: they name selectors */
     cfg_load();
     log_trim();
     ui_look = (short)cfg.look;
@@ -2466,6 +3398,7 @@ int main(void)
     ui_idle_hook = script_step;
 #endif
 
+    m_sel.sel = -1;
     memset(&mw, 0, sizeof mw);
     mw.h = -1;
     lw.h = -1;

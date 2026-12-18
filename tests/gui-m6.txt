@@ -1,0 +1,103 @@
+# Twenty20 GUI test of selectors, compression, reports, Duplicate and
+# Preferences (tests/aranym-gui.sh 900 gui-m6.txt).
+wait 20
+press Selectors
+mark 01-selectors
+press selnew
+wait 5
+type Letters Only
+press addinc
+wait 5
+value how 2
+set pattern let
+value size 2
+set kb 10
+mark 02-rule
+press ok
+wait 3
+press addexc
+wait 5
+value what 1
+value how 0
+set pattern games
+press ok
+wait 3
+mark 03-editor
+press save
+wait 5
+mark 04-selectors-mine
+press Sets
+press sets
+wait 5
+press new
+wait 5
+type Packed
+focus folder
+type C:\T20GUI\PSET
+value compress 1
+mark 05-new-set-compressed
+press make
+wait 10
+press close
+press Backup
+press backup
+wait 5
+press sources
+wait 5
+check volumes -1
+press ok
+press destination
+wait 5
+select sets 0
+press choose
+wait 5
+value selector 5
+mark 06-summary-letters
+press backup
+wait 150
+mark 07-backup-done
+press ok
+press Reports
+mark 08-reports-tab
+press report
+wait 10
+mark 09-backup-report
+press ok
+press contents
+wait 5
+select sets 0
+press choose
+wait 10
+mark 10-set-contents
+press ok
+press Backup
+press duplicate
+wait 5
+set from C:\T20GUI\SRC
+set to C:\T20GUI\MIRROR
+value selector 1
+value mirror 1
+mark 11-duplicate
+answer 2
+press duplicate
+wait 300
+mark 12-duplicate-done
+press ok
+press Tools
+press prefs
+wait 5
+mark 13-prefs
+value look 1
+press ok
+wait 5
+mark 14-atari-tools
+press Selectors
+select selectors 5
+wait 3
+mark 15-atari-selectors
+press seledit
+wait 5
+mark 16-atari-editor
+press cancel
+wait 3
+quit
