@@ -72,6 +72,19 @@ typedef struct {
 static const t20_store_ops ftp_ops;
 
 /* ---- sockets ------------------------------------------------------------------ */
+/* MagiCNet (MagiC's network) differs from MiNT-Net in two ways that matter
+ * here: fcntl(F_GETFL) on a socket gives nonsense (99), and after F_SETFL
+ * every select() on it fails with EACCES while recv and send still work.
+ * So under MagiC sockets stay blocking, and if select fails anyway the
+ * call just goes ahead without waiting. */
+#ifdef __MINT__
+extern int __mint;                  /* mintlib: MiNT's version, 0 if not MiNT */
+#define UNDER_MINT (__mint != 0)
+#else
+#define UNDER_MINT 1
+#endif
+static int select_broken;           /* MagiC: select() refused, don't wait */
+
 /* wait until the socket can be read or written: a fifth of a second at a
  * time, letting the program redraw its windows in between */
 static int wait_secs(int fd, int wr, int secs)
@@ -79,6 +92,7 @@ static int wait_secs(int fd, int wr, int secs)
     fd_set s;
     struct timeval tv;
     int r, slices = secs * 5;
+    if (select_broken) return 1;
     for (;;) {
         FD_ZERO(&s);
         FD_SET(fd, &s);
@@ -86,7 +100,12 @@ static int wait_secs(int fd, int wr, int secs)
         tv.tv_usec = 200000;
         r = select(fd + 1, wr ? NULL : &s, wr ? &s : NULL, NULL, &tv);
         if (r > 0) return 1;
-        if (r < 0 && errno != EINTR) return 0;
+        if (r < 0 && errno != EINTR) {
+            if (UNDER_MINT) return 0;
+            select_broken = 1;      /* let the blocking call do the waiting */
+            t20_log(T20_INFO, "select() refused (%s): waiting without it", strerror(errno));
+            return 1;
+        }
         if (r == 0 && --slices <= 0) {
             errno = ETIMEDOUT;
             return 0;
@@ -149,8 +168,9 @@ static int connect_to(const struct sockaddr_in *a, int rcvbuf)
     socklen_t len = sizeof err;
     if (fd < 0) return -1;
     if (rcvbuf > 0) setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvbuf, sizeof rcvbuf);
-    /* without waiting, so a server that isn't there gives up in CONNECT_SECS */
-    fl = fcntl(fd, F_GETFL, 0);
+    /* without waiting, so a server that isn't there gives up in CONNECT_SECS
+     * (not under MagiC: see above) */
+    fl = UNDER_MINT ? fcntl(fd, F_GETFL, 0) : -1;
     if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
     if (connect(fd, (const struct sockaddr *)a, sizeof *a) != 0) {
         if (errno != EINPROGRESS && errno != EINTR) goto fail;

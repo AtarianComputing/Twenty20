@@ -190,6 +190,14 @@ static void engine_log(int level, const char *msg, void *ctx)
     log_line(level == T20_ERROR ? "error: " : level == T20_WARN ? "warning: " : "", msg);
 }
 
+/* for checks that may fail (looking at the sets): no message at all. Not
+ * NULL, which makes the engine print to stderr: under MagiC that is the
+ * screen, over the desktop. */
+static void quiet_log(int level, const char *msg, void *ctx)
+{
+    (void)level; (void)msg; (void)ctx;
+}
+
 static void app_log(const char *fmt, ...)
 {
     char msg[300];
@@ -288,7 +296,7 @@ static void err_alert(const char *what)
 static void set_name_of(const char *path, char *name, size_t n)
 {
     t20_set *s;
-    t20_set_log(NULL, NULL);
+    t20_set_log(quiet_log, NULL);
     s = t20_set_open_nocatalog(path);
     t20_set_log(engine_log, NULL);
     if (s) {
@@ -537,7 +545,7 @@ static setinfo sinfo[MAXSETS];
 static void sets_read(void)
 {
     short i;
-    t20_set_log(NULL, NULL);
+    t20_set_log(quiet_log, NULL);
     for (i = 0; i < cfg.nsets; i++) {
         t20_set *s = t20_set_open(cfg.sets[i]);
         setinfo *si = &sinfo[i];
@@ -2927,7 +2935,7 @@ static void rp_read(void)
     size_t k, m;
     nrp = 0;
     graf_mouse(BUSY_BEE, NULL);
-    t20_set_log(NULL, NULL);
+    t20_set_log(quiet_log, NULL);
     for (i = 0; i < cfg.nsets; i++) {
         t20_set *s = t20_set_open(cfg.sets[i]);
         if (!s) continue;
