@@ -2,7 +2,8 @@
 
 *Back up, because hindsight is 20/20.*
 
-Twenty20 is a backup program for FreeMiNT and MagiC. Every backup goes into a
+Twenty20 is a backup program for FreeMiNT (MagiC support is being worked
+on). Every backup goes into a
 **backup set** that keeps every version of your files, so you can look back
 and restore a single file, or a whole drive, as it was on any day you backed
 it up.
@@ -13,6 +14,10 @@ it up.
 > trust it as your only backup yet: keep your usual backups as well, check
 > that you can restore from a Twenty20 set before you rely on it, and report
 > what you find. Testing by the community is what will make it trustworthy.
+>
+> **MagiC:** version 0.9 is for FreeMiNT. Under MagiC, FTP backup sets don't
+> work yet (MagiCNet refuses a socket call Twenty20 makes); MagiC compatibility
+> is being worked on for the next version.
 
 - **Incremental:** after the first backup, only new and changed files are
   copied. A file that is already in the set is never stored twice.
@@ -323,7 +328,7 @@ arguments; 3 the catalog is out of date (run `t20cli update`); 4 stopped.
 
 ## Requirements
 
-- FreeMiNT with XaAES, or MagiC.
+- FreeMiNT with XaAES. (MagiC: being worked on, see below.)
 - A 68020-68060 CPU (TT, Falcon, Raven, ARAnyM).
 - 256 colours.
 - For FTP sets: a network (MiNT-Net under FreeMiNT, MagiCNet under MagiC).
@@ -335,10 +340,13 @@ long names onto a drive that has them.
 ## Known limitations
 
 - **Needs testing by the community.** Twenty20 has been tested in ARAnyM
-  under FreeMiNT and on a Raven 68060 under FreeMiNT, not yet under MagiC or on a wide range of
-  machines, drives and servers. Don't use it as your only backup yet: keep
+  under FreeMiNT and on a Raven 68060 under FreeMiNT, not yet on a wide
+  range of machines, drives and servers. Don't use it as your only backup yet: keep
   your usual backups too, and try a restore before you depend on a set.
   Reports of what works and what doesn't are very welcome.
+- **MagiC is not supported yet.** FTP sets fail under MagiCNet ("the
+  server didn't greet: Permission denied"), and it hasn't been tested
+  further there. MagiC compatibility is being worked on.
 - FTP passwords are kept in `TWENTY20.CNF` as typed.
 - Backups are started by hand: there is no scheduler.
 - The Backup Report shows when each source was backed up, not how many
