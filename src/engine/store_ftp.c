@@ -156,7 +156,12 @@ static int get_line(conn *c, char *line, size_t n)
         char ch;
         if (c->at == c->have) {
             long r = recv_some(c->fd, c->buf, sizeof c->buf);
-            if (r <= 0) return -1;
+            if (r <= 0) {               /* say why, not the last reply */
+                snprintf(c->last, sizeof c->last, "%s",
+                         r == 0 ? "the server closed the connection"
+                         : errno == ETIMEDOUT ? "no reply from the server" : strerror(errno));
+                return -1;
+            }
             c->have = (int)r;
             c->at = 0;
         }
@@ -168,7 +173,7 @@ static int get_line(conn *c, char *line, size_t n)
     return 0;
 }
 
-/* the reply's code (a multi-line reply ends with "NNN "), or -1 */
+/* the reply's code (a multi-line reply ends with "NNN "), or -1 (c->last says why) */
 static int reply(conn *c)
 {
     char line[300];
@@ -477,11 +482,33 @@ static int x_out_close(t20_out *out)
 {
     ftpout *o = (ftpout *)out;
     ftpstore *st = o->st;
-    int r = o->err ? T20_ERR : T20_OK;
+    int r = o->err ? T20_ERR : T20_OK, k;
     uint64_t sz;
 
     close(o->dfd);
-    if (reply(o->c) / 100 != 2) {
+    k = reply(o->c);
+    if (k < 0 && r == T20_OK) {
+        /* No reply after the upload: some servers (or routers) drop a
+         * control connection that was quiet for the whole upload, though
+         * the data arrived. Ask on a new connection how much the server has. */
+        conn *n;
+        t20_log(T20_WARN, "%s/%s: %s after the upload; checking the file",
+                st->where, o->name, o->c->last);
+        conn_free(o->c);
+        o->c = NULL;
+        if ((n = login(st, 0)) != NULL && size_of(st, n, o->name, &sz) == 0 &&
+            sz == o->base.pos) {
+            conn_put(st, n);
+        } else {
+            t20_log(T20_ERROR, "%s/%s: the upload didn't arrive whole", st->where, o->name);
+            conn_free(n);
+            r = T20_ERR;
+        }
+        free(o->name);
+        free(o);
+        return r;
+    }
+    if (k / 100 != 2) {
         if (r == T20_OK) ftp_err(st, o->c, o->name);
         r = T20_ERR;
     } else if (r == T20_OK) {

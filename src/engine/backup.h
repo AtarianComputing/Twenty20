@@ -42,6 +42,7 @@ typedef struct {
     unsigned long files_matched;  /* already in the set */
     unsigned long errors;
     uint64_t bytes_copied;
+    int broke_off;                /* the set couldn't be written: no session was added */
 } t20_backup_result;
 
 /* T20_OK; T20_ERR (some files failed, or the set failed); T20_STOPPED;

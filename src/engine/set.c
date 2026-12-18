@@ -231,10 +231,63 @@ static void put_aside(t20_set *s, uint32_t segno)
     free(to);
 }
 
-static int find_end(const t20_record *rec, void *ctx)
+/* the sizes of the segments from first on */
+typedef struct {
+    uint32_t first;
+    uint32_t *n;
+    uint64_t *size;
+    size_t count, cap, cap2;
+} segsizes;
+
+static int size_cb(const char *name, uint64_t size, void *ctx)
 {
-    if (rec->type == T20_REC_END) *(int *)ctx = 1;
+    segsizes *z = ctx;
+    unsigned long n;
+    char ext[4];
+    if (strlen(name) == 12 && (name[0] == 'S' || name[0] == 's') &&
+        sscanf(name + 1, "%7lu.%3s", &n, ext) == 2 &&
+        (strcmp(ext, "SEG") == 0 || strcmp(ext, "seg") == 0) && n >= z->first) {
+        T20_GROW(z->n, z->count + 1, z->cap);
+        T20_GROW(z->size, z->count + 1, z->cap2);
+        z->n[z->count] = (uint32_t)n;
+        z->size[z->count++] = size;
+    }
     return T20_OK;
+}
+
+/* Does the segment end with an END record (a finished backup)? A session's
+ * END record is the last thing written to its last segment, so only the
+ * segment's tail is read: a few hundred bytes, not the whole segment (which
+ * over FTP could take many minutes). */
+#define TAIL 512
+static int ends_session(t20_store *st, uint32_t segno, uint64_t size)
+{
+    uint8_t b[TAIL];
+    char *name;
+    t20_in *in;
+    uint32_t len, got = 0, k;
+    long r;
+
+    if (size < T20_SEG_HDR_LEN + T20_REC_FIXED + 8) return 0;
+    len = size - T20_SEG_HDR_LEN < TAIL ? (uint32_t)(size - T20_SEG_HDR_LEN) : TAIL;
+    name = t20_seg_name(segno);
+    in = t20_store_open(st, name, size - len);
+    free(name);
+    if (!in) return 0;
+    while (got < len && (r = t20_in_read(in, b + got, len - got)) > 0) got += (uint32_t)r;
+    t20_in_close(in);
+    if (got != len) return 0;
+    for (k = 0; k + T20_REC_FIXED + 8 <= len; k++) {
+        uint32_t mlen;
+        if (t20_get32(b + k) != T20_REC_MAGIC || b[k + 4] != T20_REC_END) continue;
+        mlen = t20_get32(b + k + 8);
+        if (t20_get64(b + k + 12) != 0 ||                     /* no data */
+            (uint64_t)k + T20_REC_FIXED + mlen + 8 != len)     /* ends the segment */
+            continue;
+        if (t20_crc32(0, b + k, T20_REC_FIXED + mlen) == t20_get32(b + k + T20_REC_FIXED + mlen))
+            return 1;
+    }
+    return 0;
 }
 
 int t20_set_check(t20_set *s)
@@ -243,10 +296,17 @@ int t20_set_check(t20_set *s)
     size_t i;
     int ended = 0;
 
+    segsizes z;
+
+    memset(&z, 0, sizeof z);
+    z.first = s->cat->next_segment;
+    if (t20_store_list(s->st, size_cb, &z) != T20_OK) return T20_ERR;
+    for (i = 0; i < z.count && !ended; i++)
+        ended = ends_session(s->st, z.n[i], z.size[i]);
+    free(z.n);
+    free(z.size);
+    if (!z.count) return T20_OK;                  /* nothing unknown: the usual case */
     if (list_segments(s->st, &l) != T20_OK) return T20_ERR;
-    for (i = 0; i < l.count; i++)
-        if (l.n[i] >= s->cat->next_segment)
-            t20_seg_read(s->st, l.n[i], s->id, NULL, find_end, &ended);
     if (ended) {
         free(l.n);
         t20_log(T20_ERROR, "the catalog is out of date: update it first");

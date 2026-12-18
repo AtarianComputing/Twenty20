@@ -384,6 +384,35 @@ static int ex_action(ui_win *w, short id, short how)
     return 0;
 }
 
+/* redraw only what changed since the last time (all: everything): redrawing
+ * the whole window several times a second made it flash */
+static void ex_paint(int all)
+{
+    static char last[7][PATHLEN];
+    static int last_bar = -1;
+    const struct { short id; const char *text; } t[7] = {
+        { X_PHASE, ex.phase }, { X_FILE, ex.file }, { X_FILES, ex.files },
+        { X_DATA, ex.data }, { X_SPEED, ex.speed }, { X_TIME, ex.elapsed },
+        { X_RESULT, ex.result }
+    };
+    short i;
+    if (all) {
+        for (i = 0; i < 7; i++) copy(last[i], t[i].text, PATHLEN);
+        last_bar = ex.bar;
+        ui_redraw(&ex.w, NULL);
+        return;
+    }
+    for (i = 0; i < 7; i++)
+        if (strcmp(last[i], t[i].text)) {
+            copy(last[i], t[i].text, PATHLEN);
+            ui_redraw_ctl(&ex.w, t[i].id);
+        }
+    if (ex.bar != last_bar) {
+        last_bar = ex.bar;
+        ui_redraw_ctl(&ex.w, X_BAR);
+    }
+}
+
 static void ex_show(void)
 {
     char a[24], b[24];
@@ -406,7 +435,7 @@ static void ex_show(void)
         }
     }
     snprintf(ex.elapsed, sizeof ex.elapsed, "%ld:%02ld", secs / 60, secs % 60);
-    ui_redraw(&ex.w, NULL);
+    ex_paint(0);
 }
 
 static void ex_tick(int force)
@@ -1156,6 +1185,10 @@ static void do_backup(void)
     } else if (k == T20_OUTOFDATE) {
         snprintf(res, sizeof res, "The catalog is out of date: use Update Catalog on the "
                  "Tools tab.");
+    } else if (r.broke_off) {
+        snprintf(res, sizeof res, "The backup broke off, the set is as it was before. %s",
+                 last_err[0] ? last_err : "See the log.");
+        app_log("Broke off after %lu files", r.files_copied);
     } else {
         snprintf(res, sizeof res, "%lu files copied (%s), %lu already in the set. %lu %s%s",
                  r.files_copied, a, r.files_matched, r.errors,
@@ -1166,7 +1199,8 @@ static void do_backup(void)
                 r.files_matched, r.errors);
     }
     t20_set_close(s);
-    ex_end(k == T20_STOPPED ? "Stopped" : k == T20_OK ? "Done" : "Done, with problems", res);
+    ex_end(k == T20_STOPPED ? "Stopped" : r.broke_off ? "Broke off"
+           : k == T20_OK ? "Done" : "Done, with problems", res);
 }
 
 static void backup_window(void)
@@ -1255,6 +1289,52 @@ static ui_list l_list;
 static ui_win lw;
 enum { L_LIST = 1, L_RELOAD };
 
+#define LOG_W 600                   /* the log window's width */
+
+static int log_add(const char *t, size_t n)
+{
+    char *d = malloc(n + 1);
+    if (!d) return 0;
+    if (nlog == LOG_MAX) {
+        free(log_lines[0]);
+        memmove(log_lines, log_lines + 1, (LOG_MAX - 1) * sizeof *log_lines);
+        nlog--;
+    }
+    memcpy(d, t, n);
+    d[n] = 0;
+    log_lines[nlog++] = d;
+    return 1;
+}
+
+/* a log line, wrapped at spaces to the list's width; the following rows
+ * are indented to the message, past the date and time */
+static void log_add_wrapped(const char *t)
+{
+    static const char indent[] = "                     ";   /* "2026-12-18 13:28:41  " */
+    short avail = LOG_W - 24 - 4 - 20 - 12;           /* the list less its scroll bar */
+    char row[340];
+    int first = 1;
+    while (*t) {
+        size_t n = 0, cut = 0, lead = first ? 0 : sizeof indent - 1, len = strlen(t);
+        memcpy(row, indent, lead);
+        while (n < len && lead + n < sizeof row - 1) {
+            row[lead + n] = t[n];
+            row[lead + n + 1] = 0;
+            if (ui_text_w(row, 0) > avail) break;
+            if (t[n] == ' ') cut = n;
+            n++;
+        }
+        if (n < len) {
+            if (cut > 0) n = cut;        /* break at the last space */
+            else if (n == 0) n = 1;
+        }
+        if (!log_add(row, lead + n)) return;
+        t += n;
+        while (*t == ' ') t++;
+        first = 0;
+    }
+}
+
 static void log_read(void)
 {
     FILE *f = fopen(log_file, "r");
@@ -1264,16 +1344,8 @@ static void log_read(void)
     nlog = 0;
     if (!f) return;
     while (fgets(ln, sizeof ln, f)) {
-        char *t = trim(ln), *d;
-        if (nlog == LOG_MAX) {
-            free(log_lines[0]);
-            memmove(log_lines, log_lines + 1, (LOG_MAX - 1) * sizeof *log_lines);
-            nlog--;
-        }
-        d = malloc(strlen(t) + 1);
-        if (!d) break;
-        strcpy(d, t);
-        log_lines[nlog++] = d;
+        char *t = trim(ln);
+        if (*t) log_add_wrapped(t);
     }
     fclose(f);
 }
@@ -1312,6 +1384,15 @@ static int l_action(ui_win *w, short id, short how)
     return 0;
 }
 
+/* the fonts changed (the look): wrap the open log's lines again */
+static void log_rewrap(void)
+{
+    if (lw.h < 0) return;
+    log_read();
+    if (l_list.top > nlog) l_list.top = nlog;
+    ui_rebuild(&lw);
+}
+
 static void log_open(void)
 {
     log_read();
@@ -1325,7 +1406,7 @@ static void log_open(void)
     memset(&lw, 0, sizeof lw);
     lw.h = -1;
     copy(lw.title, " Twenty20 Log ", sizeof lw.title);
-    lw.ww = 600;
+    lw.ww = LOG_W;
     lw.wh = 10 + 4 + 14 * ui_list_row_h() + 10 + ui_button_h() + 12;
     lw.build = l_build;
     lw.action = l_action;
@@ -2674,6 +2755,7 @@ static void prefs_window(void)
     cfg_save();
     if (cfg.look != look) {
         ui_look = (short)cfg.look;
+        log_rewrap();
         ui_redraw_all();
     }
 }
@@ -3030,7 +3112,7 @@ static void set_contents(void)
  * ====================================================================== */
 enum { MC_TAB = 1, MC_BACKUP = 10, MC_RESTORE, MC_DUPLICATE, MC_VERIFY, MC_UPDATE, MC_REBUILD,
        MC_PREFS, MC_SETS, MC_VOLUMES, MC_LOG, MC_REPORT, MC_CONTENTS, MC_SELLIST, MC_SELNEW,
-       MC_SELEDIT, MC_SELDEL, MC_STATUS };
+       MC_SELEDIT, MC_SELDEL };
 static ui_win mw;
 static int page;
 static const char *const tab_names[] = { "Backup", "Tools", "Sets", "Selectors", "Reports" };
@@ -3077,11 +3159,13 @@ static short m_cmd(ui_win *w, short y, short id, const char *label, const char *
     return y + 2 * hchar + 20;
 }
 
+/* the height of the strip along the bottom of the main window */
+static short m_strip_h(void) { return hchar + 10; }
+
 static void m_build(ui_win *w)
 {
     short W = w->ww, x = 16, y = 12, i, th = hchar + 6;
     ui_ctl *c;
-    static char status[80];
 
     for (i = 0; i < 5; i++) {
         short tw = ui_text_w(tab_names[i], 0) + 26;
@@ -3097,8 +3181,8 @@ static void m_build(ui_win *w)
         y = m_cmd(w, y, MC_BACKUP, "Backup...", "backup",
                   "Copy new and changed files from your drives into a backup set.", 0);
         y = m_cmd(w, y, MC_RESTORE, "Restore...", "restore",
-                  "Get files back from a backup set: a whole volume, files you mark "
-                  "in a backup, or files you find by name.", 0);
+                  "Get a whole volume back, files you mark in a backup, or files "
+                  "you find by name.", 0);
         m_cmd(w, y, MC_DUPLICATE, "Duplicate...", "duplicate",
               "Keep a copy of a folder up to date on another drive or a network drive.", 0);
         break;
@@ -3131,7 +3215,7 @@ static void m_build(ui_win *w)
         m_sel.head[0] = "Selector"; m_sel.head[1] = "Chooses";
         m_sel.cell = m_sel_cell;
         if (m_sel.sel >= m_sel.n) m_sel.sel = -1;
-        rows = (short)((w->wh - ui_line_h(1) - 16 - y - bh - 14 - 4 - ui_line_h(1) - 5) /
+        rows = (short)((w->wh - m_strip_h() - 12 - y - bh - 14 - 4 - ui_line_h(1) - 5) /
                        ui_list_row_h());
         c = ui_add(w, CT_LIST, MC_SELLIST, 16, y, W - 32,
                    4 + ui_line_h(1) + 5 + rows * ui_list_row_h(), NULL);
@@ -3161,9 +3245,46 @@ static void m_build(ui_win *w)
               "Everything Twenty20 has done, with any problems it found.", 0);
         break;
     }
-    snprintf(status, sizeof status, "%s %s  -  %s", T20_NAME, T20_VERSION, T20_TAGLINE);
-    c = ui_add(w, CT_LABEL, MC_STATUS, 16, w->wh - ui_line_h(1) - 8, W - 32, ui_line_h(1), status);
-    c->flags = CF_SMALL | CF_GREY;
+}
+
+/* the strip along the bottom: name and version, and the tagline */
+
+#include "glasses.h"
+
+/* the glasses, one run of a colour at a time (clipped by the redraw) */
+static void draw_glasses(short x, short y)
+{
+    short r, i, j, p[4];
+    vsf_interior(vh, FIS_SOLID);
+    for (r = 0; r < GLASSES_H; r++) {
+        const char *row = glasses[r];
+        for (i = 0; i < GLASSES_W; i = j) {
+            char ch = row[i];
+            short c;
+            for (j = i + 1; j < GLASSES_W && row[j] == ch; j++) {}
+            if (ch == '.') continue;
+            c = ch == 'K' ? pen(C_BLACK) : ch == 'W' ? pen(C_WHITE)
+              : planes < 8 ? (ch == 'M' ? pen(C_LBLUE) : pen(C_WHITE))
+              : ch == 'L' ? NVDI_RGB(3, 4, 5) : ch == 'D' ? NVDI_RGB(2, 3, 4)
+              : ch == 'G' ? NVDI_RGB(4, 5, 5) : NVDI_RGB(2, 3, 5);
+            vsf_color(vh, c);
+            p[0] = x + i; p[1] = y + r; p[2] = x + j - 1; p[3] = y + r;
+            v_bar(vh, p);
+        }
+    }
+}
+
+static void m_extra(ui_win *w)
+{
+    static const char name[] = T20_NAME " " T20_VERSION;
+    short h = m_strip_h(), x = w->work.g_x, y = w->work.g_y + w->work.g_h - h;
+    short tw = ui_text_w(T20_TAGLINE, 0), tx, ty = y + (h - hchar) / 2;
+    ui_fill(x, y, w->work.g_w, h, C_BLUE);
+    draw_glasses(x + 12, y + (h - GLASSES_H) / 2);
+    tx = 12 + GLASSES_W + 10;
+    ui_text(x + tx, ty, name, C_WHITE, 0);
+    if (tx + ui_text_w(name, 0) + 24 + tw <= w->work.g_w - 16)
+        ui_text(x + w->work.g_w - 16 - tw, ty, T20_TAGLINE, C_WHITE, 0);
 }
 
 static int m_action(ui_win *w, short id, short how)
@@ -3351,6 +3472,7 @@ static void script_step(void)
         cfg.look = !strcmp(arg, "atari") ? LOOK_ATARI : LOOK_GOMINT;
         ui_look = (short)cfg.look;
         ui_rebuild(&mw);
+        log_rewrap();
         ui_redraw_all();
     } else if (!strcmp(cmd, "quit")) {
         ui_quit = 1;
@@ -3369,6 +3491,9 @@ int main(void)
     char d[PATHLEN];
 
     if (!ui_init()) return 1;
+    /* the name taskbars and the AES's application menu show ("Twenty20",
+     * not the file name TWENTY20) */
+    menu_register(ap_id, "  " T20_NAME " ");
     /* the program's folder: from its command line, or the current folder */
     {
         char cmd[PATHLEN], tail[130], *p;
@@ -3385,6 +3510,7 @@ int main(void)
     snprintf(cfg_file, sizeof cfg_file, "%sTWENTY20.CNF", cfg_dir);
     snprintf(log_file, sizeof log_file, "%sTWENTY20.LOG", cfg_dir);
     snprintf(sel_file, sizeof sel_file, "%sSELECT.CNF", cfg_dir);
+
     t20_set_log(engine_log, NULL);
     t20_selectors_load(sel_file);         /* before the settings: they name selectors */
     cfg_load();
@@ -3404,7 +3530,8 @@ int main(void)
     lw.h = -1;
     copy(mw.title, " " T20_NAME " ", sizeof mw.title);
     mw.ww = 560;
-    mw.wh = 12 + hchar + 6 + 6 + 14 + 4 * (2 * hchar + 20) + ui_line_h(1) + 16;
+    mw.wh = 12 + hchar + 6 + 6 + 14 + 4 * (2 * hchar + 20) + m_strip_h() + 8;
+    mw.extra = m_extra;
     mw.build = m_build;
     mw.action = m_action;
     if (!ui_open(&mw)) { ui_exit(); return 1; }

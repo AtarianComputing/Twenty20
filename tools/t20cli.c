@@ -140,6 +140,11 @@ static int cmd_backup(int argc, char **argv)
         t20_set_close(s);
         return EX_STOPPED;
     }
+    if (r.broke_off) {
+        fprintf(stderr, "the backup broke off: the set is as it was before\n");
+        t20_set_close(s);
+        return EX_ERRORS;
+    }
     printf("Session %lu: %lu chosen, %lu copied (%llu bytes), %lu already in the set, %lu errors\n",
            (unsigned long)r.session, r.files_chosen, r.files_copied,
            (unsigned long long)r.bytes_copied, r.files_matched, r.errors);

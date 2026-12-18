@@ -38,8 +38,9 @@ it up.
 ## Installation
 
 1. Unpack the release zip and copy its `TWENTY20` folder anywhere, for
-   example `C:\TWENTY20`. It holds `TWENTY20.APP`, the command-line tool
-   `T20CLI.TTP` and the two fonts of the Platinum look.
+   example `C:\TWENTY20`. It holds `TWENTY20.APP`, its icons
+   (`TWENTY20.RSC`), the command-line tool `T20CLI.TTP` and the two fonts of
+   the Platinum look.
 2. Start `TWENTY20.APP`. It keeps its settings (`TWENTY20.CNF`), your own
    selectors (`SELECT.CNF`) and its log (`TWENTY20.LOG`) in its own folder,
    so keep that folder somewhere it can write.
@@ -207,6 +208,11 @@ Twenty20 keeps these in its own folder:
 | `SELECT.CNF` | Your own selectors (see [Selectors](#selectors)). |
 | `TWENTY20.LOG` | The log. |
 
+`TWENTY20.RSC` holds Twenty20's icon, a pair of glasses, for your desktop's
+icon collection: 16x16 (object 1) and 32x32 (object 2), each in 256 and 16
+colours and mono. The program doesn't need it. GoMiNT's own icon set has the
+16x16 one too, for its task bar.
+
 ## Command line: T20CLI.TTP
 
 `T20CLI.TTP` does everything the program does, from a shell or a script.
@@ -290,6 +296,10 @@ make testapp      # build/t20test.app: the GEM program with test scripts
 `wsl-build.sh` does the same in WSL: `wsl-build.sh` for the Atari builds,
 `wsl-build.sh test` for the tests, and `wsl-build.sh release` for the release
 zip (below).
+
+`art/` holds the icon's pictures (`twenty20-16.png`, `twenty20-32.png`, in
+colours of the NVDI palette); `python3 art/mkrsc.py` makes `TWENTY20.RSC`
+and `src/glasses.h` (the glasses the program draws) from them.
 
 - `tests/run.sh` and `tests/ftp.sh` (both part of `make test`) check the
   engine through `t20cli`: backups, every restore method, crashes, damaged

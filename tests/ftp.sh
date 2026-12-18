@@ -9,9 +9,9 @@ W=$(mktemp -d /tmp/t20ftp.XXXXXX)
 PORT=$((20000 + $$ % 20000))
 PID=
 stop_server() { [ -n "$PID" ] && kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; PID=; }
-start_server() {   # start_server [FTPD_DROP]
+start_server() {   # start_server [FTPD_DROP [FTPD_HANGUP]]
     stop_server
-    FTPD_DROP=${1:-0} python3 "$FTPD" "$W/root" "$PORT" t20 's3cr@t' > "$W/ftpd.txt" 2>&1 &
+    FTPD_DROP=${1:-0} FTPD_HANGUP=${2:-0} python3 "$FTPD" "$W/root" "$PORT" t20 's3cr@t' > "$W/ftpd.txt" 2>&1 &
     PID=$!
     i=0
     while [ $i -lt 50 ] && ! grep -q serving "$W/ftpd.txt"; do sleep 0.1; i=$((i + 1)); done
@@ -123,6 +123,32 @@ check "then the set goes on" 0 $r
 check "and verifies" 0 "$(t20 verify "$U" > /dev/null; echo $?)"
 t20 restore "$U" src --to out4 --method volume --yes > /dev/null
 diff -r src out4 > /dev/null && ok "and restores the same" || bad "and restores the same"
+
+# ---- a server that hangs up after an upload, with no reply ------------------------------------
+start_server 0 2
+H="ftp://t20:s3cr%40t@127.0.0.1:$PORT/sets/hang"
+t20 newset "$H" --name Hang --segment-mb 1 > /dev/null
+t20 backup "$H" src > out.txt
+check "no reply after an upload: the file is checked and the backup goes on" 0 $?
+grep -q "no reply\|closed the connection" log.txt && ok "the log says what happened" \
+    || bad "the log says what happened"
+check "and verifies" 0 "$(t20 verify "$H" > /dev/null; echo $?)"
+rm -rf out5
+t20 restore "$H" src --to out5 --method volume --yes > /dev/null
+diff -r src out5 > /dev/null && ok "and restores the same" || bad "and restores the same"
+
+# ---- a backup that broke off: the next one starts without reading the leftovers -------------
+B="ftp://t20:s3cr%40t@127.0.0.1:$PORT/sets/broke"
+start_server
+t20 newset "$B" --name Broke --segment-mb 1 > /dev/null
+start_server 3
+timeout 120 "$CLI" backup "$B" src > /dev/null 2> err.txt
+cat err.txt >> log.txt
+grep -q "broke off" err.txt && ok "a broken-off backup says so" || bad "a broken-off backup says so"
+start_server
+t20 backup "$B" src > out.txt
+check "the next backup puts the leftovers aside and goes on" 0 $?
+grep -q "renamed to" log.txt && ok "and the log names them" || bad "and the log names them"
 
 echo "$n tests, $( [ $fail = 0 ] && echo 'all passed' || echo 'SOME FAILED')"
 [ $fail = 0 ] || { echo "--- log"; tail -20 log.txt; }

@@ -8,7 +8,10 @@ Serves ROOT as "/". Passive mode only. Commands: USER PASS SYST FEAT TYPE
 PWD CWD CDUP MKD PASV SIZE REST STOR RETR NLST LIST DELE RNFR RNTO NOOP QUIT.
 The greeting and FEAT are multi-line replies, as many servers send them.
 With FTPD_DROP=N in the environment, every Nth upload or download is cut off
-part-way (to test how the client copes).
+part-way (to test how the client copes). With FTPD_HANGUP=N, every Nth
+upload is stored whole but the control connection is then closed with no
+reply, as some servers and routers do to a connection that was quiet for a
+long upload.
 """
 import os
 import socket
@@ -21,6 +24,8 @@ PORT = int(sys.argv[2])
 USER = sys.argv[3] if len(sys.argv) > 3 else "t20"
 PASSWORD = sys.argv[4] if len(sys.argv) > 4 else "secret"
 DROP = int(os.environ.get("FTPD_DROP", "0"))
+HANGUP = int(os.environ.get("FTPD_HANGUP", "0"))
+hangups = [0]
 count = [0]
 lock = threading.Lock()
 
@@ -169,6 +174,12 @@ class Session(socketserver.StreamRequestHandler):
                 if cut and got > 1000:
                     break
         d.close()
+        if HANGUP and not cut:
+            with lock:
+                hangups[0] += 1
+                hang = hangups[0] % HANGUP == 0
+            if hang:
+                return "quit"                   # stored, but no reply
         self.reply("426 cut off (test)" if cut else "226 stored")
 
     def c_RETR(self, a):

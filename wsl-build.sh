@@ -3,8 +3,8 @@
 #   wsl-build.sh          Atari builds into ~/twenty20/build, copied back to build/
 #   wsl-build.sh test     host build and tests
 #   wsl-build.sh release  Atari builds packed as dist/twenty20-VERSION.zip: a
-#                         TWENTY20 folder with the program, T20CLI.TTP and the
-#                         fonts (from GoMiNT: FONTS=folder to take them elsewhere)
+#                         TWENTY20 folder with the program, its icons, T20CLI.TTP
+#                         and the fonts (from GoMiNT: FONTS=folder to take them elsewhere)
 # Builds run in the WSL home folder and only the results are copied back:
 # files written straight into the synced folder have come out cut short.
 set -e
@@ -27,6 +27,7 @@ case $MODE in
         mkdir -p "$P"
         cp build/twenty20.app "$P/TWENTY20.APP"
         cp build/t20cli.ttp "$P/T20CLI.TTP"
+        cp art/TWENTY20.RSC "$P/TWENTY20.RSC"
         cp "$FONTS/JIBO09.FNT" "$FONTS/JINN08.FNT" "$P/"
         mkdir -p "$SRC/dist"
         rm -f "$W/twenty20-$VER.zip"

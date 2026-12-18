@@ -455,6 +455,11 @@ int t20_backup(t20_set *s, const t20_backup_opts *o, t20_backup_result *res)
             s->cat = c;
         }
         if (r == T20_STOPPED) t20_log(T20_WARN, "stopped: the set is as it was before");
+        else {
+            res->broke_off = 1;
+            res->errors++;
+            t20_log(T20_WARN, "the backup broke off: the set is as it was before");
+        }
         return r;
     }
 
