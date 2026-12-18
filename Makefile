@@ -8,13 +8,14 @@ CC      := $(CROSS)gcc
 STRIP   := $(CROSS)strip
 CFLAGS  ?= -O2 -m68020-60 -Wall -Wextra -fomit-frame-pointer
 HOSTCC  ?= gcc
-HOSTCFLAGS ?= -O2 -g -Wall -Wextra
+HOSTCFLAGS ?= -O2 -g -Wall -Wextra -D_FILE_OFFSET_BITS=64
 
 B := build
 
 APP_SRC := src/twenty20.c
-CLI_SRC := tools/t20cli.c
-HDRS    := $(wildcard src/*.h)
+ENGINE  := $(wildcard src/engine/*.c)
+CLI_SRC := tools/t20cli.c $(ENGINE)
+HDRS    := $(wildcard src/*.h src/engine/*.h)
 
 all: $(B)/twenty20.app $(B)/t20cli.ttp
 
