@@ -18,6 +18,12 @@
 enum { T20_INFO, T20_WARN, T20_ERROR };
 typedef void (*t20_logfn)(int level, const char *msg, void *ctx);
 void t20_set_log(t20_logfn fn, void *ctx);
+
+/* called now and then during long work (scanning a folder, reading a
+ * record), so a GUI can redraw its windows */
+typedef void (*t20_busyfn)(void *ctx);
+void t20_set_busy(t20_busyfn fn, void *ctx);
+void t20_busy(void);
 void t20_log(int level, const char *fmt, ...)
     __attribute__((format(printf, 2, 3)));
 

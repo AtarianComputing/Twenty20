@@ -125,6 +125,8 @@ static void scan_dir(scanner *s, const char *dir, const char *rel,
     char **names = NULL;
     size_t nnames = 0, cap = 0, i;
 
+    t20_busy();
+
     if (!d) {
         t20_log(T20_ERROR, "%s: %s", dir, strerror(errno));
         s->out->errors++;

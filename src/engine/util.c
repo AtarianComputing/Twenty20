@@ -14,6 +14,20 @@
 static t20_logfn log_fn;
 static void *log_ctx;
 
+static t20_busyfn busy_fn;
+static void *busy_ctx;
+
+void t20_set_busy(t20_busyfn fn, void *ctx)
+{
+    busy_fn = fn;
+    busy_ctx = ctx;
+}
+
+void t20_busy(void)
+{
+    if (busy_fn) busy_fn(busy_ctx);
+}
+
 void t20_set_log(t20_logfn fn, void *ctx)
 {
     log_fn = fn;

@@ -1,0 +1,48 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run the GEM program (the test build, build/t20test.app) in ARAnyM on the
+# atari-workbench setup, play tests/gui-test.txt and take a screenshot at
+# each "mark". Screenshots go to shots/. Restores xaaes.cnf on exit.
+#   tests/aranym-gui.sh [seconds to give up after, default 600]
+set -euo pipefail
+WORK=$HOME/atari-work; LIMIT=${1:-600}
+A=$WORK/aranym; C=$A/drive_c; CNF=$C/mint/1-19-cur/xaaes/xaaes.cnf
+SRC=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+OUT=$SRC/shots; mkdir -p "$OUT"
+G=$C/t20gui
+FONTS=${FONTS:-/mnt/c/SynologyDrive/AtariDev/Taskbar/gomint/test-fonts}
+
+rm -rf "$G"; mkdir -p "$G/src/docs/letters" "$G/src/games" "$G/src/temp"
+cp "$SRC/build/t20test.app" "$G/twenty20.app"
+cp "$FONTS"/JIBO09.FNT "$FONTS"/JINN08.FNT "$G/" 2>/dev/null || true
+cp "$SRC/tests/gui-test.txt" "$G/T20TEST.TXT"
+printf 'look = gomint\nsubvolume = C:\\T20GUI\\SRC\n' > "$G/TWENTY20.CNF"
+for i in $(seq 1 40); do printf 'Letter %d\n' "$i" > "$G/src/docs/letters/let$i.txt"; done
+head -c 40000000 /dev/urandom > "$G/src/games/big.dat"
+head -c 300000 /dev/urandom > "$G/src/games/game.prg"
+printf 'scratch' > "$G/src/temp/x.tmp"
+
+cp "$CNF" /tmp/xaaes.cnf.t20bak
+trap 'cp /tmp/xaaes.cnf.t20bak "$CNF"; pkill -f aranym-mmu || true' EXIT
+sed -i 's|^run c:\\test\\demo.prg$|run c:\\t20gui\\twenty20.app|' "$CNF"
+grep -q t20gui "$CNF" || echo 'run c:\t20gui\twenty20.app' >> "$CNF"
+
+pgrep -x Xvfb >/dev/null || { Xvfb :99 -screen 0 1024x768x24 >/dev/null 2>&1 & sleep 2; }
+export DISPLAY=:99 SDL_AUDIODRIVER=dummy
+pkill -f aranym-mmu || true
+cd "$A" && (timeout $((LIMIT + 30)) "$WORK/aranym-bin/bin/aranym-mmu" -c config >/tmp/aranym.log 2>&1 &)
+shot() { import -display :99 -window root /tmp/raw.png
+         convert /tmp/raw.png -crop 640x480+192+144 +repage "$OUT/$1.png"; echo "shot $1"; }
+end=$((SECONDS + LIMIT)); n=0
+while [ $SECONDS -lt $end ]; do
+    sleep 1
+    M=$(ls "$G" | grep -i '^t20mark.txt$' || true)
+    if [ -n "$M" ]; then
+        sleep 1; shot "$(tr -d '\r\n' < "$G/$M")"; rm -f "$G/$M"; n=$((n + 1))
+    fi
+    pgrep -f aranym-mmu >/dev/null || break
+    if [ $n -ge 17 ]; then sleep 8; break; fi
+done
+echo "--- TWENTY20.LOG"; cat "$G"/[Tt][Ww][Ee][Nn][Tt][Yy]20.[Ll][Oo][Gg] 2>/dev/null || echo "(none)"
+echo "--- TWENTY20.CNF"; cat "$G"/[Tt][Ww][Ee][Nn][Tt][Yy]20.[Cc][Nn][Ff] 2>/dev/null || true
+echo "$n screenshots in $OUT"

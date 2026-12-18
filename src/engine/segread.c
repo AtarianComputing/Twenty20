@@ -63,6 +63,7 @@ int t20_seg_read(t20_store *st, uint32_t segno, const uint8_t *set_id,
     chunk = t20_alloc(CHUNK);
     pos = T20_SEG_HDR_LEN;
     for (;;) {
+        t20_busy();
         t20_record rec;
         uint32_t got = read_n(in, fixed, sizeof fixed), crc;
         uint64_t left;
@@ -107,6 +108,7 @@ int t20_seg_read(t20_store *st, uint32_t segno, const uint8_t *set_id,
         crc = 0;
         while (left) {
             uint32_t n = left > CHUNK ? CHUNK : (uint32_t)left;
+            t20_busy();
             if (read_n(in, chunk, n) != n) break;
             crc = t20_crc32(crc, chunk, n);
             if (rec.type == T20_REC_SNAPSHOT || rec.type == T20_REC_SYMLINK)
