@@ -7,6 +7,12 @@ Twenty20 is a backup program for FreeMiNT and MagiC. Every backup goes into a
 and restore a single file, or a whole drive, as it was on any day you backed
 it up.
 
+> **Twenty20 is new and needs testing.** It has been tested in an emulator
+> and on one real machine, not by many people on many setups. Please don't
+> trust it as your only backup yet: keep your usual backups as well, check
+> that you can restore from a Twenty20 set before you rely on it, and report
+> what you find. Testing by the community is what will make it trustworthy.
+
 - **Incremental:** after the first backup, only new and changed files are
   copied. A file that is already in the set is never stored twice.
 - **Snapshots:** each backup records every file and folder on the drive, so
@@ -24,6 +30,7 @@ it up.
 
 ![Twenty20's main window](docs/img/main.png)
 
+- [Why Twenty20](#why-twenty20)
 - [Installation](#installation)
 - [A first backup](#a-first-backup)
 - [Restoring](#restoring)
@@ -34,6 +41,45 @@ it up.
 - [Requirements](#requirements), [Known limitations](#known-limitations)
 - [Building and testing](#building-and-testing), [Releases](#releases),
   [Licence](#licence)
+
+## Why Twenty20
+
+I used Retrospect on classic Macs for years. It did one job and did it well:
+every backup went into a backup set that remembered every version of every
+file, the next backup copied only what had changed, and getting a file back
+meant picking a date and a name instead of digging through old copies. When
+something went wrong, the backup was simply there.
+
+The Atari never had anything like it. There are tools that copy folders and
+tools that make disk images, but nothing that keeps a history you can look
+back through, restores a whole drive as it was on a given day, or searches
+every backup for every version of one file.
+
+Twenty20 brings that way of working to FreeMiNT and MagiC. The idea was to
+build on what had proven itself, not to clone a program:
+
+- **Proven concepts:** backup sets with a catalog; incremental backups that
+  never store the same file twice; a Snapshot of each drive at each backup;
+  restoring a whole drive, the files you mark, or whatever a search finds;
+  selectors with include and exclude rules; Recycle, Verify, and rebuilding
+  the catalog from the set.
+- **Proven conventions:** a summary window that shows the sources, the
+  destination and the selector before anything starts; a progress window with
+  Pause and Stop; a file browser with triangles and check marks; a log, and a
+  report of how long ago each drive was backed up.
+- **No reverse engineering, no copying:** Twenty20 shares no code, file
+  formats, names, artwork or text with Retrospect, and it can't read
+  Retrospect's backup sets. Its own format is made for the Atari: a set's
+  own files have 8.3 names, so a set works on any drive; its segments are
+  only ever added to, so a crash can't spoil what is already there; and sets
+  can be on a local drive, an NFS share or an FTP server. Your files keep
+  their long names.
+- **Not every feature:** what a single Atari doesn't need is left out: tape
+  drives and autoloaders, backup servers and network clients, scripting. What
+  is left is a light program that does the everyday part well.
+
+Retrospect is a trademark of its owner. Twenty20 is an independent program,
+not affiliated with or endorsed by them.
 
 ## Installation
 
@@ -114,7 +160,8 @@ no longer use (the files stay where they are).
   packed formats (ZIP, LZH, ARC, GIF, JPG, PNG, MP3 and so on) are stored as
   they are.
 
-A set is a folder of files with 8.3 names: `SET.INF`, the catalog
+A set is a folder of files with 8.3 names, so it can go on any drive, even
+one without long file names: `SET.INF`, the catalog
 `CATALOG.CAT` (and the one before it, `CATALOG.BAK`) and the data in segments
 `S0000001.SEG` and on. Segments are only ever added to. Don't change the
 files in a set; copying the whole folder elsewhere is fine.
@@ -273,10 +320,17 @@ arguments; 3 the catalog is out of date (run `t20cli update`); 4 stopped.
 - 256 colours.
 - For FTP sets: a network (MiNT-Net under FreeMiNT, MagiCNet under MagiC).
 
+Long file names are backed up and restored as they are, wherever the file
+system has them: VFAT drives under FreeMiNT and MagiC, ext2, NFS. Restore
+long names onto a drive that has them.
+
 ## Known limitations
 
-- **Tested in ARAnyM under FreeMiNT only.** Real hardware and MagiC are still
-  to be tried: keep your usual backups too until they have been.
+- **Needs testing by the community.** Twenty20 has been tested in ARAnyM
+  under FreeMiNT and on one Raven, not yet under MagiC or on a wide range of
+  machines, drives and servers. Don't use it as your only backup yet: keep
+  your usual backups too, and try a restore before you depend on a set.
+  Reports of what works and what doesn't are very welcome.
 - FTP passwords are kept in `TWENTY20.CNF` as typed.
 - Backups are started by hand: there is no scheduler.
 - The Backup Report shows when each source was backed up, not how many
@@ -332,5 +386,6 @@ The licence covers Twenty20's own work. The release zip also holds
 `JIBO09.FNT` and `JINN08.FNT`, GEM fonts from the jinnee desktop, which keep
 their own terms.
 
-Twenty20 is modelled on the way classic Mac backup programs worked, but it
-shares no code, files or file formats with any of them.
+Twenty20 follows the ideas of Retrospect for the classic Mac (see
+[Why Twenty20](#why-twenty20)) but shares no code, files or file formats
+with it.
