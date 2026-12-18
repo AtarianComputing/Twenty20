@@ -155,6 +155,13 @@ no longer use (the files stay where they are).
 
   The password is kept in `TWENTY20.CNF` as you typed it, so keep that file
   to yourself. The windows and the log never show it.
+
+  Downloads use a small TCP receive window (4 KB), so a fast server sends
+  only a few packets at a time. Some Atari network cards lose packets in
+  longer bursts: on a Raven 68060, downloads from a NAS ran at 40 KB/s with
+  the usual window and at over 220 KB/s with 4 KB. To use another size, set
+  the environment variable `T20_FTP_WINDOW` to the size in KB (`0` for the
+  system's default).
 - **Compress the files:** chosen when the set is made, and used for every
   backup into it. Sets take less room and backups take a little longer. Files
   up to 2 MB are packed; larger files, files that don't get smaller, and
