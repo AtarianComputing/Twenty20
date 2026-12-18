@@ -15,10 +15,9 @@ it up.
 - **Restore** a whole drive, files from any backup, or search every backup
   for all versions of a file.
 
-> **Status:** in development. The GEM program backs up, verifies and looks
-> after backup sets; restoring is in `T20CLI.TTP` for now (below) and comes to
-> the GEM program next. It hasn't been tried on real hardware yet: keep your
-> usual backups too.
+> **Status:** in development. The GEM program backs up, restores, verifies
+> and looks after backup sets. It hasn't been tried on real hardware yet: keep
+> your usual backups too.
 
 ## The GEM program: TWENTY20.APP
 
@@ -29,6 +28,18 @@ The main window has five tabs, each with its commands:
   Recycle, and Verify. It remembers all of it, so a repeat backup is
   *Backup...*, *Backup*. While it works you see the file, the files and data
   done, the speed and the time, with *Pause* and *Stop*.
+
+  *Restore...* offers three ways back:
+  - *Whole Volume:* a drive or Subvolume made exactly as it was in a backup
+    (what the backup didn't have is removed).
+  - *Files from a Backup:* *Files Chosen...* shows what the backup held as a
+    tree. Mark files and folders (a folder partly marked shows a dash), sort
+    by name, size or date with the column titles, and *Find...* marks by
+    name. Then replace the files that differ, copy in without replacing
+    anything, or put everything into one folder.
+  - *Find Files:* search every backup in a set by name (`let1` finds names
+    with `let1` in them; `*` and `?` work too), mark what you want, and
+    restore it, with or without the folders it was in.
 - **Tools:** *Verify*, *Update Catalog*, *Rebuild Catalog*, and the look.
 - **Sets:** *Backup Sets...* (make, add existing, forget) and *Volumes...*
   (drives, and Subvolumes: folders backed up as if they were drives).

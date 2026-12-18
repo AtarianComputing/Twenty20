@@ -25,6 +25,9 @@ typedef struct {
                                     source; * and ? allowed; a folder brings
                                     everything in it). NULL: all */
     int nonly;
+    const char *chosen;          /* or: one flag per Snapshot entry (a folder
+                                    flagged brings only the entries flagged
+                                    in it). NULL: use only */
     t20_progressfn progress;
     void *ctx;
 } t20_restore_opts;

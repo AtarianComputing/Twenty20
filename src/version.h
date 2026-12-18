@@ -20,7 +20,7 @@
 #define T20_VERSION_H
 
 #define T20_NAME    "Twenty20"
-#define T20_VERSION "0.0.4"
+#define T20_VERSION "0.0.5"
 #define T20_TAGLINE "Because hindsight is 20/20."
 
 #endif

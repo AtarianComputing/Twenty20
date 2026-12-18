@@ -32,6 +32,7 @@ static ui_win *wins[MAXWIN];
 #define UI_NONE (-32768)
 #define SBW 14                           /* scroll bar */
 #define CB 11                            /* check box, radio button */
+#define TREE_IN 12                       /* a tree's indent per level */
 
 /* ======================================================================
  * Drawing primitives (from GoMiNT)
@@ -103,6 +104,21 @@ static void tri(short x, short y, int down, short c)   /* 7 wide arrow */
     if (down) { p[0] = x - 3; p[1] = y - 2; p[2] = x + 3; p[3] = y - 2; p[4] = x; p[5] = y + 1; }
     else      { p[0] = x - 3; p[1] = y + 1; p[2] = x + 3; p[3] = y + 1; p[4] = x; p[5] = y - 2; }
     v_fillarea(vh, 3, p);
+}
+
+/* a tree's triangle, 9 pixels: pointing right (closed) or down (open) */
+static void twisty(short x, short y, int open, short c)
+{
+    short p[8];
+    vsf_interior(vh, FIS_SOLID);
+    vsf_color(vh, pen(c));
+    vsf_perimeter(vh, 1);
+    if (open) { p[0] = x - 4; p[1] = y - 2; p[2] = x + 4; p[3] = y - 2; p[4] = x; p[5] = y + 2; }
+    else      { p[0] = x - 2; p[1] = y - 4; p[2] = x - 2; p[3] = y + 4; p[4] = x + 2; p[5] = y; }
+    p[6] = p[0]; p[7] = p[1];
+    v_fillarea(vh, 3, p);
+    vsl_color(vh, pen(c));
+    v_pline(vh, 4, p);
 }
 
 /* the clip rectangle, kept here too: blits and objc_draw ignore the VDI's */
@@ -514,6 +530,10 @@ static void draw_box(short x, short y, int on)
     ui_fill(x, y, CB, CB, C_WHITE);
     frame(x, y, CB, CB, C_BLACK);
     if (!on) return;
+    if (on == 2) {                            /* some of what's inside */
+        ui_fill(x + 3, y + CB / 2 - 1, CB - 6, 2, C_BLACK);
+        return;
+    }
     if (ui_look == LOOK_ATARI) {             /* a cross, as Atari programs do */
         line(x + 2, y + 2, x + CB - 3, y + CB - 3, C_BLACK);
         line(x + 2, y + CB - 3, x + CB - 3, y + 2, C_BLACK);
@@ -729,8 +749,10 @@ static void draw_list(ui_win *w, ui_ctl *c)
             ui_fill(h.g_x, h.g_y, h.g_w, h.g_h, ui_look == LOOK_ATARI ? ui_bg() : C_LWHITE);
             if (ui_look == LOOK_ATARI) frame(h.g_x, h.g_y, h.g_w, h.g_h, C_BLACK);
             else bevel(&h, 0);
-            ui_text_fit(h.g_x + 4, h.g_y + 2, l->head[col] ? l->head[col] : "", cw - 8,
-                        C_BLACK, 1);
+            ui_text_fit(h.g_x + 4, h.g_y + 2, l->head[col] ? l->head[col] : "",
+                        cw - (l->sortable ? 18 : 8), C_BLACK, 1);
+            if (l->sortable && col == l->sortcol)
+                tri(h.g_x + cw - 8, h.g_y + h.g_h / 2, l->sortdown, C_BLACK);
             x += cw;
         }
     }
@@ -749,6 +771,13 @@ static void draw_list(ui_win *w, ui_ctl *c)
         for (col = 0; col < l->ncols; col++) {
             short cw = col == l->ncols - 1 ? g.rows.g_x + g.rows.g_w - x
                                            : l->colw[col] - (col == 0 && l->checks ? CB + 6 : 0);
+            if (col == 0 && l->tree) {            /* indent, and the triangle */
+                short open, d = l->tree(w, row, &open), in = d * TREE_IN;
+                if (open >= 0) twisty(x + in + 4, y + g.rh / 2, open, tc);
+                in += TREE_IN;
+                x += in;
+                cw -= in;
+            }
             buf[0] = 0;
             l->cell(w, row, col, buf, sizeof buf);
             ui_text_fit(x, y + 1, buf, cw - 8, tc, 0);
@@ -1069,18 +1098,31 @@ static void click_list(ui_win *w, ui_ctl *c, short mx, short my, short clicks)
         track_sb(w, c, &g, my);
         return;
     }
-    if (my < g.rows.g_y) return;
-    row = l->top + (my - g.rows.g_y) / g.rh;
-    if (row >= l->n || (my - g.rows.g_y) / g.rh >= g.vis) return;
-    if (l->checks && mx < g.rows.g_x + 4 + CB + 3) {
-        l->checks[row] = !l->checks[row];
-        redraw_c(w, c);
-        do_action(w, c->id, 2);
+    if (my < g.rows.g_y) {                        /* a column title */
+        short col, x = g.rows.g_x;
+        if (!l->sortable || !g.hdr) return;
+        for (col = 0; col < l->ncols - 1 && mx >= x + l->colw[col]; col++) x += l->colw[col];
+        ui_list_hit(w, c, col, LA_SORT);
         return;
     }
-    l->sel = row;
-    redraw_c(w, c);
-    do_action(w, c->id, clicks >= 2 ? 1 : 0);
+    row = l->top + (my - g.rows.g_y) / g.rh;
+    if (row >= l->n || (my - g.rows.g_y) / g.rh >= g.vis) return;
+    {
+        short x = g.rows.g_x + 4;
+        if (l->checks) {
+            if (mx < x + CB + 3) { ui_list_hit(w, c, row, LA_CHECK); return; }
+            x += CB + 6;
+        }
+        if (l->tree) {
+            short open, d = l->tree(w, row, &open);
+            x += d * TREE_IN;
+            if (open >= 0 && mx >= x - 2 && mx < x + TREE_IN) {
+                ui_list_hit(w, c, row, LA_TWIST);
+                return;
+            }
+        }
+    }
+    ui_list_hit(w, c, row, clicks >= 2 ? LA_OPEN : LA_SELECT);
 }
 
 void ui_press(ui_win *w, ui_ctl *c)
@@ -1253,20 +1295,42 @@ void ui_redraw_all(void)
     for (i = 0; i < MAXWIN; i++) if (wins[i]) ui_redraw(wins[i], NULL);
 }
 
+/* what a click on a list does: also for test scripts. row is the column for LA_SORT */
+void ui_list_hit(ui_win *w, ui_ctl *c, short row, short how)
+{
+    ui_list *l = c->list;
+    if (how == LA_SORT) {
+        if (!l->sortable || row < 0 || row >= l->ncols) return;
+        if (l->sortcol == row) l->sortdown = !l->sortdown;
+        else { l->sortcol = row; l->sortdown = 0; }
+        l->hit = row;
+        do_action(w, c->id, how);
+        redraw_c(w, c);
+        return;
+    }
+    if (row < 0 || row >= l->n) return;
+    l->hit = row;
+    switch (how) {
+    case LA_CHECK:
+        if (!l->checks) return;
+        l->checks[row] = l->checks[row] == 1 ? 0 : 1;
+        break;
+    case LA_TWIST:
+        break;
+    default:
+        l->sel = row;
+        list_show(w, c);
+        break;
+    }
+    redraw_c(w, c);
+    do_action(w, c->id, how);
+}
+
 void ui_list_pick(ui_win *w, ui_ctl *c, short row, int check)
 {
     ui_list *l = c->list;
-    if (row < 0 || row >= l->n) return;
-    if (check && l->checks) {
-        l->checks[row] = !l->checks[row];
-        redraw_c(w, c);
-        do_action(w, c->id, 2);
-        return;
-    }
-    l->sel = row;
-    list_show(w, c);
-    redraw_c(w, c);
-    do_action(w, c->id, 0);
+    (void)l;
+    ui_list_hit(w, c, row, check ? LA_CHECK : LA_SELECT);
 }
 
 ui_win *ui_input_win(ui_win *modal)

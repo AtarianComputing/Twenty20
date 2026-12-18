@@ -33,6 +33,7 @@ pkill -f aranym-mmu || true
 cd "$A" && (timeout $((LIMIT + 30)) "$WORK/aranym-bin/bin/aranym-mmu" -c config >/tmp/aranym.log 2>&1 &)
 shot() { import -display :99 -window root /tmp/raw.png
          convert /tmp/raw.png -crop 640x480+192+144 +repage "$OUT/$1.png"; echo "shot $1"; }
+MARKS=$(grep -c '^mark ' "$SRC/tests/gui-test.txt")
 end=$((SECONDS + LIMIT)); n=0
 while [ $SECONDS -lt $end ]; do
     sleep 1
@@ -41,8 +42,21 @@ while [ $SECONDS -lt $end ]; do
         sleep 1; shot "$(tr -d '\r\n' < "$G/$M")"; rm -f "$G/$M"; n=$((n + 1))
     fi
     pgrep -f aranym-mmu >/dev/null || break
-    if [ $n -ge 17 ]; then sleep 8; break; fi
+    if [ $n -ge "$MARKS" ]; then sleep 8; break; fi
 done
 echo "--- TWENTY20.LOG"; cat "$G"/[Tt][Ww][Ee][Nn][Tt][Yy]20.[Ll][Oo][Gg] 2>/dev/null || echo "(none)"
 echo "--- TWENTY20.CNF"; cat "$G"/[Tt][Ww][Ee][Nn][Tt][Yy]20.[Cc][Nn][Ff] 2>/dev/null || true
 echo "$n screenshots in $OUT"
+
+# what the restores made (hostfs may lower-case names: compare without case)
+lc() { (cd "$1" && find . -type f | tr 'A-Z' 'a-z' | sort); }
+ok=1
+check() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "WRONG $1"; echo "  got:  $2" | tr '\n' ' '; echo; ok=0; fi; }
+O=$(ls "$G" | grep -i '^out1$' || true)
+check "files from a backup" "$( [ -n "$O" ] && lc "$G/$O" | tr '\n' ' ')" "./docs/letters/let1.txt ./games/game.prg "
+O=$(ls "$G" | grep -i '^out2$' || true)
+check "whole volume" "$( [ -n "$O" ] && lc "$G/$O" | tr '\n' ' ')" "$(lc "$G/src" | tr '\n' ' ')"
+if [ -n "$O" ] && cmp -s "$G/$O/games/big.dat" "$G/src/games/big.dat"; then echo "ok    big.dat the same"; else echo "WRONG big.dat"; ok=0; fi
+O=$(ls "$G" | grep -i '^out3$' || true)
+check "found files" "$( [ -n "$O" ] && lc "$G/$O" | tr '\n' ' ')" "./c/t20gui/src/docs/letters/let1.txt ./c/t20gui/src/docs/letters/let10.txt "
+[ $ok = 1 ] && echo "restores: all as expected"

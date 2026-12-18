@@ -69,4 +69,93 @@ wait 300
 mark 17-atari-verified
 press ok
 look gomint
+# --- restore: files marked in a backup
+press Backup
+press restore
+wait 5
+mark 18-restore-kinds
+press snapshot
+wait 3
+select sets 0
+press choose
+wait 5
+mark 19-choose-backup
+press choose
+wait 5
+set to C:\T20GUI\OUT1
+press files
+wait 5
+twist files 0
+twist files 1
+check files 2
+press find
+wait 3
+type *.prg
+press ok
+wait 5
+mark 20-browser
+sort files 1
+wait 3
+mark 21-browser-by-size
+press ok
+wait 3
+mark 22-restore-summary
+press restore
+wait 100
+mark 23-restored
+press ok
+# --- restore a whole volume
+press restore
+press volume
+wait 3
+select sets 0
+press choose
+wait 3
+press choose
+wait 3
+set to C:\T20GUI\OUT2
+mark 24-volume-summary
+answer 2
+press restore
+wait 150
+mark 25-volume-done
+press ok
+# --- find files in every backup
+press restore
+press find
+wait 3
+select sets 0
+press choose
+wait 3
+set pattern let1
+press findnow
+wait 5
+press none
+check found 0
+check found 1
+set to C:\T20GUI\OUT3
+mark 26-find
+press restore
+wait 50
+mark 27-find-done
+press ok
+# --- the browser in the Atari look
+look atari
+press restore
+press snapshot
+wait 3
+select sets 0
+press choose
+wait 3
+press choose
+wait 3
+press files
+wait 3
+twist files 0
+twist files 1
+check files 0
+mark 28-atari-browser
+press ok
+press cancel
+look gomint
 quit

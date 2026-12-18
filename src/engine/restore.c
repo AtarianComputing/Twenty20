@@ -312,6 +312,10 @@ static char *choose(const t20_snapshot *sn, const t20_restore_opts *o)
 
     for (i = 0; i < sn->count; i++) {
         const t20_entry *e = &sn->e[i];
+        if (o->chosen) {
+            ch[i] = o->chosen[i] ? 1 : 0;
+            continue;
+        }
         if (!o->only) {
             ch[i] = 1;
             continue;
@@ -428,7 +432,7 @@ int t20_restore_snapshot(t20_set *s, const t20_snapshot *sn, const char *dest_in
     j.s = s;
     j.o = o;
     j.r = res;
-    if (o->method == T20_RM_VOLUME && o->only) {
+    if (o->method == T20_RM_VOLUME && (o->only || o->chosen)) {
         t20_log(T20_ERROR, "a whole volume is restored whole: no paths to choose");
         free(dest);
         return T20_ERR;

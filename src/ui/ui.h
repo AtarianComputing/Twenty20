@@ -58,9 +58,18 @@ typedef struct {
     const char *head[6];             /* column titles, or NULL for none */
     void (*cell)(struct ui_win *w, short row, short col, char *buf, size_t n);
     short sel, top;
-    char *checks;                    /* a check box per row, or NULL */
+    char *checks;                    /* a check box per row (0, 1, or 2 for
+                                        some), or NULL */
     short vis;                       /* rows visible (set by the layout) */
+    /* a tree: the row's depth, and in *open -1 (no triangle), 0 or 1 */
+    short (*tree)(struct ui_win *w, short row, short *open);
+    short sortable;                  /* clicking a header sorts by it: */
+    short sortcol, sortdown;
+    short hit;                       /* the row a click was on */
 } ui_list;
+
+/* how a list calls the window's action: */
+enum { LA_SELECT = 0, LA_OPEN = 1, LA_CHECK = 2, LA_SORT = 3, LA_TWIST = 4 };
 
 typedef struct {
     short type, id, flags;
@@ -130,6 +139,7 @@ extern int (*ui_key_hook)(short kstate, short key);   /* app keys; nonzero: take
 /* used by test scripts */
 void ui_press(ui_win *w, ui_ctl *c);
 void ui_type(ui_win *w, const char *text);
+void ui_list_hit(ui_win *w, ui_ctl *c, short row, short how);
 void ui_list_pick(ui_win *w, ui_ctl *c, short row, int check);
 void ui_redraw_all(void);
 
