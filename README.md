@@ -7,8 +7,9 @@ Twenty20 is a backup program for FreeMiNT and MagiC. Every backup goes into a
 and restore a single file, or a whole drive, as it was on any day you backed
 it up.
 
-> **Twenty20 is new and needs testing.** It has been tested in an emulator
-> and on one real machine, not by many people on many setups. Please don't
+> **Twenty20 is new and needs testing.** It has been tested in ARAnyM and on
+> a Raven 68060 under FreeMiNT (including backups over FTP to a NAS), but not
+> yet by many people on many setups. Please don't
 > trust it as your only backup yet: keep your usual backups as well, check
 > that you can restore from a Twenty20 set before you rely on it, and report
 > what you find. Testing by the community is what will make it trustworthy.
@@ -327,7 +328,7 @@ long names onto a drive that has them.
 ## Known limitations
 
 - **Needs testing by the community.** Twenty20 has been tested in ARAnyM
-  under FreeMiNT and on one Raven, not yet under MagiC or on a wide range of
+  under FreeMiNT and on a Raven 68060 under FreeMiNT, not yet under MagiC or on a wide range of
   machines, drives and servers. Don't use it as your only backup yet: keep
   your usual backups too, and try a restore before you depend on a set.
   Reports of what works and what doesn't are very welcome.
